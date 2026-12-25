@@ -4,7 +4,7 @@ Tags: cache, caching, performance, minify, cdn
 Requires at least: 7.1.3
 Tested up to: 7.1.3
 Requires PHP: 8.4
-Stable tag: 0.12.0
+Stable tag: 0.12.1
 License: HSP Personal Noncommercial Contribution License 1.0
 License URI: https://github.com/helmut-steiner/hsp-smart-cache/blob/main/LICENSE
 Fast page caching and asset optimization for WordPress with simple controls.
@@ -85,6 +85,12 @@ Source review covered supplied Independent Analytics Pro 2.14.10 and Slim SEO Pr
 When headers can still be sent, X-HSPSC-Cache reports HIT, MISS, or BYPASS. X-HSPSC-Cache-Reason uses fixed codes: private-request, response-headers, request-key, buffer-conflict, late-private-response, or write-failed. These headers reveal no cookie values, signing secrets, or filesystem paths. The option reference explains each code. Absence of a header alone does not identify the source of a slow request.
 
 == Changelog ==
+
+= 0.12.1 =
+
+* Keep page and asset caches intact when the Bricks indexer toggles its running flag. Continue invalidating on changes to rendered content, settings and generated CSS.
+* Discover visible WPML language roots for admin, cron and WP-CLI rebuilds using WPML settings and verified language URLs. Keep the loopback check for ambiguous pages.
+* Normalize Windows paths so the web server and WP-CLI verify the same cached HTML variant.
 
 = 0.12.0 =
 

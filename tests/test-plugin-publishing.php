@@ -110,6 +110,48 @@ class HSPSC_Plugin_Publishing_Test extends WP_UnitTestCase {
 		$this->assert_consumers_invalidated();
 	}
 
+	public function test_bricks_indexer_status_changes_preserve_pages_and_assets() {
+		$this->enable_bricks();
+		$this->cache_consumers();
+
+		$this->assertTrue( add_option( 'bricks_indexer_running', '0', '', false ) );
+		$this->assertTrue( update_option( 'bricks_indexer_running', true, false ) );
+		$this->assertTrue( update_option( 'bricks_indexer_running', false, false ) );
+		$this->assertTrue( delete_option( 'bricks_indexer_running' ) );
+
+		$this->assertFileExists( $this->page_file );
+		$this->assertFileExists( $this->asset_file );
+	}
+
+	public function test_bricks_settings_invalidate_during_indexing() {
+		$this->enable_bricks();
+		update_option( 'bricks_indexer_running', true, false );
+
+		// The exception must match only the status flag, not a prefix.
+		foreach ( array( 'bricks_global_settings', 'bricks_indexer_running_style' ) as $option ) {
+			$this->cache_consumers();
+			update_option( $option, array( 'color' => 'blue' ) );
+			$this->assert_consumers_invalidated();
+			delete_option( $option );
+		}
+		delete_option( 'bricks_indexer_running' );
+	}
+
+	public function test_bricks_indexer_status_can_still_be_marked_as_render_affecting() {
+		$override = static function ( $affects_render, $option ) {
+			return 'bricks_indexer_running' === $option || $affects_render;
+		};
+		add_filter( 'hspsc_is_render_affecting_option', $override, 10, 2 );
+		try {
+			$this->cache_consumers();
+			update_option( 'bricks_indexer_running', true, false );
+			$this->assert_consumers_invalidated();
+		} finally {
+			remove_filter( 'hspsc_is_render_affecting_option', $override );
+			delete_option( 'bricks_indexer_running' );
+		}
+	}
+
 	public static function bricks_render_meta_keys() {
 		return array(
 			'header'            => array( '_bricks_page_header_2' ),

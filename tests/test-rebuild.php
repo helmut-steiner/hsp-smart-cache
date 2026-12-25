@@ -93,6 +93,76 @@ class HSPSC_Rebuild_Test extends WP_UnitTestCase {
 		$this->assertArrayNotHasKey( 'accept', $complete );
 	}
 
+	public function test_admin_rebuild_warms_visible_wpml_roots_across_batches_using_their_internal_codes() {
+		$screen  = get_current_screen();
+		$visible = array(
+			'en-us' => home_url( '/' ),
+			'de'    => home_url( '/deutsch/' ),
+			'fr'    => home_url( '/francais/' ),
+			'it'    => home_url( '/italiano/' ),
+			'es'    => home_url( '/espanol/' ),
+		);
+		$active  = $visible + array( 'pt' => home_url( '/portugues/' ) );
+		$default = static function () {
+			return 'en-us';
+		};
+		$hooks   = array(
+			'wpml_current_language'   => $default,
+			'wpml_default_language'   => $default,
+			'wpml_active_languages'   => function () {
+				$this->fail( 'An admin worker must not request the frontend language switcher.' );
+			},
+			'wpml_setting'            => static function ( $fallback, $name ) use ( $active ) {
+				$settings = array(
+					'active_languages' => array_keys( $active ),
+					'hidden_languages' => array( 'pt' ),
+				);
+				return $settings[ $name ] ?? $fallback;
+			},
+			'wpml_language_is_active' => static function ( $value, $code ) use ( $active ) {
+				return isset( $active[ $code ] );
+			},
+			'wpml_permalink'          => static function ( $base, $code ) use ( $active ) {
+				return $active[ $code ] ?? null;
+			},
+		);
+		$map                    = home_url( '/rebuild-sitemap.xml' );
+		$article                = $visible['de'] . 'beispiel/';
+		$this->sitemaps[ $map ] = $this->xml( 'urlset', array( $article ) );
+		$expected               = array_flip( $visible ) + array( $article => 'de' );
+
+		$GLOBALS['current_screen'] = WP_Screen::get( 'settings_page_hsp-smart-cache' );
+		foreach ( $hooks as $hook => $callback ) {
+			add_filter( $hook, $callback, 10, 2 );
+		}
+		try {
+			$this->assertTrue( is_admin() );
+			$job = HSPSC_Rebuild::start();
+			$this->assertIsArray( $job );
+			$this->assertSame( count( $visible ), $job['total'] );
+			$complete = $this->drain( $job['id'] );
+			$this->assertSame( 'completed', $complete['state'] );
+			$this->assertSame( count( $expected ), $complete['cached'] );
+			$this->assertSame( 0, $complete['skipped'] );
+			$this->assertSame( 0, $complete['failed'] );
+			$this->assertEqualsCanonicalizing( array_keys( $expected ), array_column( $complete['results'], 'url' ) );
+			$this->assertEqualsCanonicalizing( array_merge( array( $map ), array_keys( $expected ) ), array_column( $this->requests, 'url' ) );
+
+			// Compute the expected storage key independently of the worker and the HTTP fixture.
+			foreach ( $expected as $url => $code ) {
+				$key  = md5( 'v4|' . $url . '|language:' . $code );
+				$file = HSPSC_PATH . '/pages/' . $key . '-' . md5( $this->accept ) . '.html';
+				$this->assertFileExists( $file, $url );
+				$this->assertSame( $this->html(), file_get_contents( $file ), $url );
+			}
+		} finally {
+			foreach ( $hooks as $hook => $callback ) {
+				remove_filter( $hook, $callback, 10 );
+			}
+			$GLOBALS['current_screen'] = $screen;
+		}
+	}
+
 	public function test_worker_discovers_public_sitemaps_from_robots_only_after_the_purge() {
 		$this->configure_sitemap( '' );
 		$robots  = home_url( '/robots.txt' );

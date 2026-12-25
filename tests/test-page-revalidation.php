@@ -24,6 +24,16 @@ class HSPSC_Page_Revalidation_Test extends WP_UnitTestCase {
 		return $method->invokeArgs( null, $args );
 	}
 
+	public function test_windows_cli_and_web_paths_validate_the_same_representation() {
+		$web  = 'D:\\Sites\\WordPress/wp-content/cache/hspsc/pages/page-variant.html';
+		$cli  = 'd:/Sites/WordPress/wp-content/cache/hspsc/pages/page-variant.html';
+		$body = '<html>Same page</html>';
+		$etag = $this->invoke_page( 'get_content_etag', $web, $body );
+		$this->assertSame( $etag, $this->invoke_page( 'get_content_etag', $cli, $body ) );
+		$this->assertNotSame( $etag, $this->invoke_page( 'get_content_etag', $cli . '.other', $body ) );
+		$this->assertNotSame( $etag, $this->invoke_page( 'get_content_etag', $cli, $body . '!' ) );
+	}
+
 	/**
 	 * Two changed bodies written during one timestamp second need new validators.
 	 */

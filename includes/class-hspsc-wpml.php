@@ -258,7 +258,6 @@ class HSPSC_WPML {
 			return null;
 		}
 		$complete = did_action( 'wp' ) && ! is_admin() && ! ( defined( 'WP_CLI' ) && WP_CLI );
-		$codes    = array( $default );
 		if ( $complete ) {
 			if ( false === has_filter( 'wpml_active_languages' ) ) {
 				return null;
@@ -276,15 +275,11 @@ class HSPSC_WPML {
 				}
 				$codes[] = $valid;
 			}
-			if ( ! in_array( $default, $codes, true ) ) {
-				return null;
-			}
 		} else {
-			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Consume the documented third-party WPML API hook.
-			$current = self::language_code( apply_filters( 'wpml_current_language', null ) );
-			if ( null !== $current ) {
-				$codes[] = $current;
-			}
+			$codes = self::worker_language_codes( $default );
+		}
+		if ( ! in_array( $default, $codes, true ) ) {
+			return null;
 		}
 		$roots = array();
 		foreach ( array_unique( $codes ) as $code ) {
@@ -303,6 +298,46 @@ class HSPSC_WPML {
 			'default'  => $default,
 			'complete' => (bool) $complete,
 		);
+	}
+
+	/**
+	 * Finds visible languages without asking WPML to build a frontend switcher.
+	 *
+	 * The worker catalog stays partial. Ambiguous URLs still require proof from
+	 * the anonymous request, even when WPML confirms every configured code.
+	 *
+	 * @param string $default_code Validated default language.
+	 * @return string[] Language codes to resolve through wpml_permalink.
+	 */
+	private static function worker_language_codes( $default_code ) {
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Read WPML's public settings filter.
+		$active = apply_filters( 'wpml_setting', array(), 'active_languages' );
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Admin users may see languages hidden from anonymous visitors.
+		$hidden = apply_filters( 'wpml_setting', array(), 'hidden_languages' );
+		if ( ! is_array( $hidden ) ) {
+			return array();
+		}
+		$hidden = array_map( array( __CLASS__, 'language_code' ), $hidden );
+		if ( in_array( null, $hidden, true ) ) {
+			return array();
+		}
+		$can_check = false !== has_filter( 'wpml_language_is_active' );
+		if ( ! $can_check || ! is_array( $active ) || ! in_array( $default_code, $active, true ) ) {
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Fall back to the original API-known pair when settings are unavailable.
+			$active = array( apply_filters( 'wpml_current_language', null ) );
+		}
+		$codes = array();
+		foreach ( array_merge( array( $default_code ), $active ) as $candidate ) {
+			$code = self::language_code( $candidate );
+			if ( null === $code || isset( $codes[ $code ] ) || in_array( $code, $hidden, true ) ) {
+				continue;
+			}
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Confirm configured languages through WPML before resolving their origins.
+			if ( ! $can_check || true === apply_filters( 'wpml_language_is_active', null, $code ) ) {
+				$codes[ $code ] = $code;
+			}
+		}
+		return array_values( $codes );
 	}
 
 	/**

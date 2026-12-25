@@ -1,5 +1,11 @@
 ﻿# Changelog
 
+## 0.12.1
+
+- Keep page and asset caches intact when the Bricks indexer toggles its running flag. Continue invalidating on changes to rendered content, settings and generated CSS.
+- Discover visible WPML language roots for admin, cron and WP-CLI rebuilds using WPML settings and verified language URLs. Keep the loopback check for ambiguous pages.
+- Normalize Windows paths so the web server and WP-CLI verify the same cached HTML variant.
+
 ## 0.12.0
 
 - Discover public sitemaps from robots.txt during full cache rebuilds when the Sitemap URL field is empty. Use the WordPress sitemap if robots.txt is unavailable or has no eligible entries.

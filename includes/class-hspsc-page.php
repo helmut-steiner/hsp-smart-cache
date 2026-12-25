@@ -812,7 +812,8 @@ class HSPSC_Page {
 	 * @return string Quoted content validator.
 	 */
 	protected static function get_content_etag( $cache_file, $html ) {
-		return '"' . md5( $cache_file . '|' . $html ) . '"';
+		// Web and WP-CLI bootstraps can use different separators for the same Windows path.
+		return '"' . md5( wp_normalize_path( $cache_file ) . '|' . $html ) . '"';
 	}
 
 	/**
@@ -899,7 +900,7 @@ class HSPSC_Page {
 		fclose( $handle );
 		if ( $valid ) {
 			$hash = hash_init( 'md5' );
-			hash_update( $hash, $cache_file . '|' );
+			hash_update( $hash, wp_normalize_path( $cache_file ) . '|' );
 			$valid = hash_update_stream( $hash, $snapshot ) === $stat['size'] - $offset
 				&& rewind( $snapshot );
 			if ( $valid ) {

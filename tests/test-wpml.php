@@ -15,6 +15,7 @@ class HSPSC_WPML_Test extends WP_UnitTestCase {
 	private $actions;
 	private $buffer_level;
 	private $current = 'en';
+	private $display_codes = array( 'en' => 'en', 'de' => 'de' );
 	private $mode = 'directories';
 	private $active_calls = 0;
 	private $permalink_calls = 0;
@@ -96,7 +97,7 @@ class HSPSC_WPML_Test extends WP_UnitTestCase {
 
 	public function active_languages() {
 		++$this->active_calls;
-		return $this->broken ? null : array( 'en' => array(), 'de' => array() );
+		return $this->broken ? null : array_fill_keys( array_keys( $this->display_codes ), array() );
 	}
 
 	public function language_permalink( $url, $language ) {
@@ -104,13 +105,14 @@ class HSPSC_WPML_Test extends WP_UnitTestCase {
 		if ( 'invalid' === $this->mode ) {
 			return 'https://user:password@example.org/';
 		}
+		$display = $this->alias && 'de' === $language ? 'de-de' : $this->display_codes[ $language ];
 		if ( 'query' === $this->mode ) {
-			return add_query_arg( 'lang', $this->alias && 'de' === $language ? 'de-de' : $language, $this->home );
+			return add_query_arg( 'lang', $display, $this->home );
 		}
-		if ( 'domains' === $this->mode && 'de' === $language ) {
-			return 'https://de.example.org:8443/';
+		if ( 'domains' === $this->mode && 'en' !== $language ) {
+			return 'https://' . $display . '.example.org:8443/';
 		}
-		return 'de' === $language ? $this->home . ( $this->alias ? 'de-de/' : 'de/' ) : $this->home;
+		return 'en' === $language ? $this->home : $this->home . $display . '/';
 	}
 
 	private function request( $url ) {
@@ -260,6 +262,113 @@ class HSPSC_WPML_Test extends WP_UnitTestCase {
 		$this->assertSame( 'en', HSPSC_WPML::url_context( $this->home ) );
 		$this->assertSame( 0, $this->active_calls );
 		$this->assertArrayHasKey( 'de', HSPSC_WPML::language_urls() );
+	}
+
+	/**
+	 * Worker fixtures use WPML's settings and per-language availability filters.
+	 */
+	private function with_worker_languages( $enabled, $hidden, $run ) {
+		$setting = static function ( $default, $key ) use ( $enabled, $hidden ) {
+			$settings = array( 'active_languages' => $enabled, 'hidden_languages' => $hidden );
+			return $settings[ $key ] ?? $default;
+		};
+		$active = function ( $value, $code ) {
+			return isset( $this->display_codes[ $code ] );
+		};
+		add_filter( 'wpml_setting', $setting, 10, 2 );
+		add_filter( 'wpml_language_is_active', $active, 10, 2 );
+		try {
+			$run();
+		} finally {
+			remove_filter( 'wpml_setting', $setting );
+			remove_filter( 'wpml_language_is_active', $active );
+		}
+	}
+
+	public static function url_modes() {
+		return array( array( 'directories' ), array( 'domains' ), array( 'query' ) );
+	}
+
+	/** @dataProvider url_modes */
+	public function test_worker_and_frontend_isolate_multiple_languages_in_each_url_mode( $mode ) {
+		$this->mode           = $mode;
+		$this->display_codes += array( 'fr' => 'fr-ca', 'pt-br' => 'pt', 'it' => 'italiano', 'ja' => 'jp' );
+		$codes                = array_keys( $this->display_codes );
+		$this->with_worker_languages(
+			$codes,
+			array(),
+			function () use ( $codes ) {
+				$GLOBALS['wp_actions']['wp'] = 0;
+				$roots = HSPSC_WPML::language_urls();
+				$this->assertSame( $codes, array_keys( $roots ) );
+				$files = array();
+				foreach ( $roots as $code => $root ) {
+					$GLOBALS['wp_actions']['wp'] = 0;
+					$this->assertTrue( HSPSC_Page::is_warmable_url( $root ) );
+					$this->assertSame( $code, HSPSC_WPML::url_context( $root ) );
+					$files[ $code ] = HSPSC_Page::get_cache_file_path_for_url( $root );
+					$this->current = $code;
+					$this->request( $root );
+					$this->assertSame( $code, HSPSC_WPML::request_context() );
+					$this->assertSame( $files[ $code ], $this->invoke_page( 'get_cache_file_path' ) );
+					$this->current = 'en' === $code ? 'fr' : 'en';
+					$this->assertNull( HSPSC_WPML::request_context() );
+				}
+				$this->assertCount( count( $codes ), array_unique( $files ) );
+			}
+		);
+	}
+
+	public function test_admin_worker_discovers_translated_roots_without_the_language_switcher() {
+		$screen = get_current_screen();
+		set_current_screen( 'dashboard' );
+		$this->alias        = true;
+		$this->active_calls = 0;
+		try {
+			$this->with_worker_languages(
+				array( 'de', 'en', 'stale' ),
+				array(),
+				function () {
+					$translated = $this->home . 'de-de/';
+					$this->assertSame( array( 'en' => $this->home, 'de' => $translated ), HSPSC_WPML::language_urls() );
+					$this->assertSame( 'de', HSPSC_WPML::url_context( $translated . 'products/' ) );
+					$this->assertNull( HSPSC_WPML::url_context( $this->home . 'products/' ) );
+					$this->assertNull( HSPSC_WPML::url_context( $translated . 'products/?lang=en' ) );
+					$this->mode = 'query';
+					$this->assertSame( 'de', HSPSC_WPML::url_context( $this->home . 'products/?lang=de-de' ) );
+					$this->assertSame( 0, $this->active_calls );
+				}
+			);
+		} finally {
+			set_current_screen( $screen ?: 'front' );
+		}
+	}
+
+	public function test_pre_wp_workers_only_trust_confirmed_visible_language_origins() {
+		$GLOBALS['wp_actions']['wp'] = 0;
+		$this->mode                  = 'domains';
+		$this->active_calls          = 0;
+		$domain                      = 'https://de.example.org:8443/';
+		$this->with_worker_languages(
+			array( 'en', 'de' ),
+			array(),
+			function () use ( $domain ) {
+				$this->assertTrue( HSPSC_Page::is_warmable_url( $domain . 'products/' ) );
+				$this->assertFalse( HSPSC_Page::is_warmable_url( 'https://de.example.org/' ) );
+				$this->assertFalse( HSPSC_Page::is_warmable_url( 'http://de.example.org:8443/' ) );
+				$this->assertFalse( HSPSC_Page::is_warmable_url( 'https://user@de.example.org:8443/' ) );
+			}
+		);
+		$this->current = 'de';
+		$this->with_worker_languages(
+			array( 'en', 'de' ),
+			array( 'de' ),
+			function () use ( $domain ) {
+				$this->assertFalse( HSPSC_Page::is_warmable_url( $domain ) );
+				$this->assertSame( array( 'en' => $this->home ), HSPSC_WPML::language_urls() );
+			}
+		);
+		$this->assertSame( 0, $this->active_calls );
 	}
 
 	public function test_unknown_pre_wp_url_invalidation_clears_all_pages_and_keeps_assets() {

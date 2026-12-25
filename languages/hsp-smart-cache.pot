@@ -162,8 +162,8 @@ msgstr ""
 msgid "TTL: %1$ds | Size: %2$s"
 msgstr ""
 
-#: includes/class-hspsc-admin.php:745
-msgid "Settings saved. Related caches were refreshed."
+#: includes/class-hspsc-admin.php:662
+msgid "Settings saved."
 msgstr ""
 
 #: includes/class-hspsc-admin.php:758
@@ -1123,8 +1123,8 @@ msgstr ""
 msgid "A timestamped backup is created automatically before optimization starts."
 msgstr ""
 
-#: includes/class-hspsc-admin.php:2166
-msgid "Database cleanup deletes revisions, trashed posts, spam comments, and expired transients. Table optimization can be slow on large databases."
+#: includes/class-hspsc-admin.php:2101
+msgid "Create a backup before cleanup. Cleanup permanently deletes unlocked revisions, auto-drafts and trashed posts older than seven days, spam and trashed comments, and expired transients. Only optimization creates a backup automatically."
 msgstr ""
 
 #: includes/class-hspsc-admin.php:2180
@@ -1209,4 +1209,16 @@ msgstr ""
 
 #: includes/class-hspsc-updater.php:194
 msgid "Could not prepare the GitHub release package for installation."
+msgstr ""
+
+#: includes/class-hspsc-admin.php:801 includes/class-hspsc-admin.php:823 includes/class-hspsc-admin.php:2053
+msgid "Backups require a private directory outside the web root and InnoDB tables. Check the hspsc_db_backup_dir setting."
+msgstr ""
+
+#: includes/class-hspsc-admin.php:1808
+msgid "Network administrators manage the shared object cache drop-in on the main site of the primary network."
+msgstr ""
+
+#: includes/class-hspsc-admin.php:686
+msgid "The cache could not be cleared completely. Check file permissions and clear all caches again."
 msgstr ""

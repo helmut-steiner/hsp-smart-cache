@@ -296,7 +296,7 @@ class HSPSC_Minify {
 
 		// Preserve explicit URL versions even when deployments retain file timestamps.
 		$query    = (string) wp_parse_url( $src, PHP_URL_QUERY );
-		$hash     = md5( 'hspsc-assets-v3|' . $file_path . '|' . $mtime . '|' . $query );
+		$hash     = md5( 'hspsc-assets-v4|' . $file_path . '|' . $mtime . '|' . $query );
 		$filename = $hash . '.min.' . $type;
 		$target   = HSPSC_PATH . '/assets/' . $filename;
 
@@ -353,7 +353,7 @@ class HSPSC_Minify {
 	protected static function can_relocate_asset( $contents, $file_path, $type ) {
 		if ( 'css' === $type ) {
 			// Relative references resolve against the original stylesheet URL.
-			return ! preg_match( '/(?:url\s*\(|@import\b)/i', $contents );
+			return ! preg_match( '/(?:(?:url|image-set)\s*\(|@import\b)/i', $contents );
 		}
 
 		// Module URLs and relative chunks must stay in their original directory.
@@ -569,12 +569,15 @@ class HSPSC_Minify {
 
 	/**
 	 * Clears generated assets and request-local transformation state.
+	 *
+	 * @return bool Whether all generated assets were removed.
 	 */
 	public static function clear_cache() {
-		HSPSC_Utils::delete_dir_contents( HSPSC_PATH . '/assets' );
+		$cleared                    = HSPSC_Utils::delete_dir_contents( HSPSC_PATH . '/assets' );
 		self::$asset_url_cache      = array();
 		self::$original_script_urls = array();
 		self::$original_style_urls  = array();
+		return $cleared;
 	}
 
 	/**

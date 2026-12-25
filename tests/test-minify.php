@@ -61,7 +61,6 @@ class HSPSC_Minify_Test extends WP_UnitTestCase {
     protected function maybe_minify_asset( $src, $type ) {
         $ref = new ReflectionClass( 'HSPSC_Minify' );
         $method = $ref->getMethod( 'maybe_minify_asset' );
-        $method->setAccessible( true );
         return $method->invoke( null, $src, $type );
     }
 
@@ -69,7 +68,6 @@ class HSPSC_Minify_Test extends WP_UnitTestCase {
         $ref = new ReflectionClass( 'HSPSC_Minify' );
         foreach ( array( 'asset_url_cache', 'original_script_urls', 'original_style_urls' ) as $name ) {
             $property = $ref->getProperty( $name );
-            $property->setAccessible( true );
             $property->setValue( null, array() );
         }
     }
@@ -135,7 +133,7 @@ class HSPSC_Minify_Test extends WP_UnitTestCase {
     }
 
     public function test_stylesheet_with_relative_dependencies_keeps_its_original_url() {
-        foreach ( array( 'body{background:url(../image.png)}', '@import "./colors.css"; body{color:red}' ) as $index => $css ) {
+        foreach ( array( 'body{background:url(../image.png)}', '@import "./colors.css"; body{color:red}', 'a{background:image-set("one.png" 1x,"two.png" 2x)}', 'b{background:-webkit-IMAGE-SET("../2.png" 2x)}' ) as $index => $css ) {
             $src = $this->create_asset( 'relative-' . $index . '.css', $css );
             $this->assertSame( $src, $this->maybe_minify_asset( $src, 'css' ) );
         }
@@ -712,7 +710,6 @@ class HSPSC_Minify_Test extends WP_UnitTestCase {
 
     public function test_asset_headers_require_an_exact_existing_generated_file_request() {
         $method = new ReflectionMethod( 'HSPSC_Minify', 'is_generated_asset_request' );
-        $method->setAccessible( true );
         $server = $_SERVER;
         HSPSC_Utils::ensure_cache_dirs();
         $filename = md5( 'hspsc-test-asset-headers' ) . '.min.css';

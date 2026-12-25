@@ -159,9 +159,9 @@ msgstr "経過時間: %1$s | TTL: %2$d秒 | サイズ: %3$s"
 msgid "TTL: %1$ds | Size: %2$s"
 msgstr "TTL: %1$d秒 | サイズ: %2$s"
 
-#: includes/class-hspsc-admin.php:745
-msgid "Settings saved. Related caches were refreshed."
-msgstr "設定を保存し、関連するキャッシュを更新しました。"
+#: includes/class-hspsc-admin.php:662
+msgid "Settings saved."
+msgstr "設定を保存しました。"
 
 #: includes/class-hspsc-admin.php:758
 msgid "All caches cleared."
@@ -1159,13 +1159,14 @@ msgid ""
 "A timestamped backup is created automatically before optimization starts."
 msgstr "最適化の開始前に、日時を付けたバックアップを自動で作成します。"
 
-#: includes/class-hspsc-admin.php:2166
+#: includes/class-hspsc-admin.php:2101
 msgid ""
-"Database cleanup deletes revisions, trashed posts, spam comments, and expired"
-" transients. Table optimization can be slow on large databases."
+"Create a backup before cleanup. Cleanup permanently deletes unlocked "
+"revisions, auto-drafts and trashed posts older than seven days, spam and "
+"trashed comments, and expired transients. Only optimization creates a backup"
+" automatically."
 msgstr ""
-"データベースのクリーンアップは、リビジョン、ゴミ箱内の投稿、スパムコメント、期限切れの transient "
-"を削除します。大きなデータベースでは、テーブルの最適化に時間がかかる場合があります。"
+"クリーンアップの前にバックアップを作成してください。7日を超えたリビジョン、自動下書き、ゴミ箱内の投稿のうち、ロックされていないものを完全に削除します。スパムコメント、ゴミ箱内のコメント、期限切れの一時データも削除します。バックアップが自動的に作成されるのは最適化のときだけです。"
 
 #: includes/class-hspsc-admin.php:2180
 msgid "Made by Helmut Steiner Productions with ❤️ in Vienna"
@@ -1246,3 +1247,23 @@ msgstr "オブジェクトキャッシュは有効ですが、ドロップイン
 #: includes/class-hspsc-updater.php:194
 msgid "Could not prepare the GitHub release package for installation."
 msgstr "GitHub のリリースパッケージをインストール用に準備できませんでした。"
+
+#: includes/class-hspsc-admin.php:801 includes/class-hspsc-admin.php:823 includes/class-hspsc-admin.php:2053
+msgid ""
+"Backups require a private directory outside the web root and InnoDB tables. "
+"Check the hspsc_db_backup_dir setting."
+msgstr ""
+"バックアップには、ウェブルートの外にある非公開ディレクトリと InnoDB テーブルが必要です。hspsc_db_backup_dir "
+"の設定を確認してください。"
+
+#: includes/class-hspsc-admin.php:1808
+msgid ""
+"Network administrators manage the shared object cache drop-in on the main "
+"site of the primary network."
+msgstr "共有オブジェクトキャッシュのドロップインは、ネットワーク管理者がプライマリネットワークのメインサイトで管理します。"
+
+#: includes/class-hspsc-admin.php:686
+msgid ""
+"The cache could not be cleared completely. Check file permissions and clear "
+"all caches again."
+msgstr "キャッシュを完全に消去できませんでした。ファイルの権限を確認し、すべてのキャッシュをもう一度消去してください。"

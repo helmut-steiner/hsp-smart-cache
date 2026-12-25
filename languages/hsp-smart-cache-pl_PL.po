@@ -165,9 +165,9 @@ msgstr "Wiek: %1$s | TTL: %2$ds | Rozmiar: %3$s"
 msgid "TTL: %1$ds | Size: %2$s"
 msgstr "TTL: %1$ds | Rozmiar: %2$s"
 
-#: includes/class-hspsc-admin.php:745
-msgid "Settings saved. Related caches were refreshed."
-msgstr "Zapisano ustawienia. Odświeżono powiązane pamięci podręczne."
+#: includes/class-hspsc-admin.php:662
+msgid "Settings saved."
+msgstr "Zapisano ustawienia."
 
 #: includes/class-hspsc-admin.php:758
 msgid "All caches cleared."
@@ -1258,14 +1258,18 @@ msgstr ""
 "Przed rozpoczęciem optymalizacji automatycznie tworzona jest kopia zapasowa z"
 " datą i czasem."
 
-#: includes/class-hspsc-admin.php:2166
+#: includes/class-hspsc-admin.php:2101
 msgid ""
-"Database cleanup deletes revisions, trashed posts, spam comments, and expired"
-" transients. Table optimization can be slow on large databases."
+"Create a backup before cleanup. Cleanup permanently deletes unlocked "
+"revisions, auto-drafts and trashed posts older than seven days, spam and "
+"trashed comments, and expired transients. Only optimization creates a backup"
+" automatically."
 msgstr ""
-"Czyszczenie bazy danych usuwa wersje wpisów, wpisy z kosza, komentarze będące"
-" spamem oraz wygasłe dane tymczasowe. Optymalizacja tabel może trwać długo w "
-"dużych bazach danych."
+"Przed czyszczeniem utwórz kopię zapasową. Czyszczenie trwale usuwa "
+"niezablokowane wersje wpisów, automatyczne szkice i wpisy w koszu starsze "
+"niż siedem dni. Usuwa też komentarze oznaczone jako spam i umieszczone w "
+"koszu oraz wygasłe dane tymczasowe. Tylko optymalizacja automatycznie tworzy"
+" kopię zapasową."
 
 #: includes/class-hspsc-admin.php:2180
 msgid "Made by Helmut Steiner Productions with ❤️ in Vienna"
@@ -1356,3 +1360,27 @@ msgstr ""
 #: includes/class-hspsc-updater.php:194
 msgid "Could not prepare the GitHub release package for installation."
 msgstr "Nie można przygotować pakietu wydania GitHub do instalacji."
+
+#: includes/class-hspsc-admin.php:801 includes/class-hspsc-admin.php:823 includes/class-hspsc-admin.php:2053
+msgid ""
+"Backups require a private directory outside the web root and InnoDB tables. "
+"Check the hspsc_db_backup_dir setting."
+msgstr ""
+"Kopie zapasowe wymagają prywatnego katalogu poza katalogiem głównym serwera "
+"WWW oraz tabel InnoDB. Sprawdź ustawienie hspsc_db_backup_dir."
+
+#: includes/class-hspsc-admin.php:1808
+msgid ""
+"Network administrators manage the shared object cache drop-in on the main "
+"site of the primary network."
+msgstr ""
+"Administratorzy sieci zarządzają współdzielonym modułem pamięci podręcznej "
+"obiektów w głównej witrynie sieci podstawowej."
+
+#: includes/class-hspsc-admin.php:686
+msgid ""
+"The cache could not be cleared completely. Check file permissions and clear "
+"all caches again."
+msgstr ""
+"Nie udało się całkowicie wyczyścić pamięci podręcznej. Sprawdź uprawnienia "
+"do plików i ponownie wyczyść wszystkie pamięci podręczne."

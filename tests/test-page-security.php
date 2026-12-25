@@ -27,13 +27,38 @@ class HSPSC_Page_Security_Test extends WP_UnitTestCase {
         HSPSC_Utils::ensure_cache_dirs();
     }
 
+	/** Moderation links stay private for their entire lifetime, even without cookies. */
+	public function test_moderation_links_never_read_or_start_a_cache_buffer() {
+		$this->assertTrue( HSPSC_Utils::is_request_cacheable() );
+		foreach ( array( 'unapproved=1', 'moderation-hash=example', 'unapproved=1&moderation-hash=example' ) as $query ) {
+			$_SERVER['REQUEST_URI'] = '/?' . $query;
+			parse_str( $query, $_GET );
+			HSPSC_Utils::reset_request_cache();
+			$this->assertFalse( HSPSC_Utils::is_request_cacheable() );
+			$this->assertFalse( HSPSC_Utils::is_request_cacheable( false ) );
+			$file = $this->invoke_page( 'get_cache_file_path' );
+			$this->assertNotEmpty( $file );
+			try {
+				file_put_contents( $file, 'legacy comment preview' );
+				foreach ( array( 1, 601 ) as $age ) {
+					touch( $file, time() - $age );
+					clearstatcache( true, $file );
+					HSPSC_Page::maybe_serve_cache();
+					HSPSC_Page::start_buffer();
+					$this->assertSame( $this->buffer_level, ob_get_level() );
+				}
+			} finally {
+				wp_delete_file( $file );
+			}
+		}
+	}
+
     public function tear_down(): void {
         while ( ob_get_level() > $this->buffer_level ) {
             ob_end_clean();
         }
         foreach ( array( 'buffer_started' => false, 'buffer_level' => 0, 'buffer_cache_file' => null ) as $name => $value ) {
             $property = new ReflectionProperty( 'HSPSC_Page', $name );
-            $property->setAccessible( true );
             $property->setValue( null, $value );
         }
         $_SERVER = $this->server;
@@ -45,7 +70,6 @@ class HSPSC_Page_Security_Test extends WP_UnitTestCase {
 
     private function invoke_page( $method, ...$args ) {
         $reflection = new ReflectionMethod( 'HSPSC_Page', $method );
-        $reflection->setAccessible( true );
         return $reflection->invokeArgs( null, $args );
     }
 

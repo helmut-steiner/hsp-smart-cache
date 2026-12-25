@@ -53,6 +53,13 @@ if ( ! class_exists( 'HSPSC_File_Object_Cache' ) ) {
 		protected $cache_dir;
 
 		/**
+		 * Installation namespace captured once so an older writer cannot repopulate a new cache.
+		 *
+		 * @var string|null
+		 */
+		protected $generation = null;
+
+		/**
 		 * Path to the last successful garbage-collection scheduling marker.
 		 *
 		 * @var string
@@ -109,7 +116,16 @@ if ( ! class_exists( 'HSPSC_File_Object_Cache' ) ) {
 			$this->cleanup_lock_file = $this->cache_dir . '/.gc-lock';
 			$this->blog_id           = $this->get_current_blog_id();
 			$this->storage_ready     = $this->protect_storage();
-			$marker                  = $this->cache_dir . '/.protected-format.php';
+			if ( $this->storage_ready ) {
+				$generation = $this->fs_get_contents( dirname( $this->cache_dir ) . '/.object-cache-generation' );
+				if ( is_string( $generation ) && preg_match( '/\A[a-f0-9]{32}\z/', $generation ) ) {
+					$this->generation = $generation;
+				} elseif ( false === $generation && __DIR__ !== realpath( WP_CONTENT_DIR ) ) {
+					// The standalone template has no installer. Never share its files with an installed drop-in.
+					$this->generation = 'standalone';
+				}
+			}
+			$marker = $this->cache_dir . '/.protected-format.php';
 			if ( $this->storage_ready && ! $this->fs_exists( $marker ) ) {
 				$this->remove_legacy_files( $this->cache_dir );
 				$this->fs_put_contents( $marker, "<?php exit;\n" );
@@ -364,15 +380,15 @@ if ( ! class_exists( 'HSPSC_File_Object_Cache' ) ) {
 		/**
 		 * Clears cached values while retaining access protections and stable lock files.
 		 *
-		 * @return bool Always true after the flush attempt.
+		 * @return bool Whether deletion and storage protection succeeded.
 		 */
 		public function flush() {
 			$this->cache              = array();
 			$this->expires            = array();
 			$this->next_cleanup_check = 0;
-			$this->delete_dir_contents( $this->cache_dir );
-			$this->storage_ready = $this->protect_storage();
-			return true;
+			$cleared                  = $this->delete_dir_contents( $this->cache_dir );
+			$this->storage_ready      = $this->protect_storage();
+			return $cleared && $this->storage_ready;
 		}
 
 		/**
@@ -481,7 +497,7 @@ if ( ! class_exists( 'HSPSC_File_Object_Cache' ) ) {
 			if ( $directory !== $group ) {
 				$directory .= '-' . md5( $group );
 			}
-			$hash = md5( $this->cache_key( $key, $group ) );
+			$hash = md5( $this->generation . '|' . $this->cache_key( $key, $group ) );
 			return $this->cache_dir . '/' . $directory . '/' . substr( $hash, 0, 2 ) . '/' . $hash . '.php';
 		}
 
@@ -571,7 +587,7 @@ if ( ! class_exists( 'HSPSC_File_Object_Cache' ) ) {
 		 * @return bool Whether the group may use persistent storage.
 		 */
 		protected function can_persist( $group ) {
-			return $this->storage_ready && ! $this->is_non_persistent_group( $this->normalize_group( $group ) ) && $this->get_signing_key() !== '';
+			return $this->storage_ready && null !== $this->generation && ! $this->is_non_persistent_group( $this->normalize_group( $group ) ) && $this->get_signing_key() !== '';
 		}
 
 		/**
@@ -903,27 +919,31 @@ if ( ! class_exists( 'HSPSC_File_Object_Cache' ) ) {
 		 * Deletes cache entries while preserving access rules and stable lock files.
 		 *
 		 * @param string $dir Absolute cache directory path.
-		 * @return void
+		 * @return bool Whether all entries were removed safely.
 		 */
 		protected function delete_dir_contents( $dir ) {
-			if ( ! is_dir( $dir ) || is_link( $dir ) ) {
-				return;
+			if ( ! is_dir( $dir ) || is_link( $dir ) || ! is_readable( $dir ) ) {
+				return false;
 			}
-			foreach ( (array) scandir( $dir ) as $item ) {
+			$items = scandir( $dir );
+			if ( false === $items ) {
+				return false;
+			}
+			$complete = true;
+			foreach ( $items as $item ) {
 				if ( in_array( $item, array( '.', '..', '.locks', '.protected-format.php', 'index.php', '.htaccess', 'web.config' ), true ) ) {
 					continue;
 				}
 				$path = $dir . '/' . $item;
 				if ( is_link( $path ) ) {
-					continue;
-				}
-				if ( is_dir( $path ) ) {
-					$this->delete_dir_contents( $path );
-					$this->fs_rmdir( $path );
+					$complete = false;
+				} elseif ( is_dir( $path ) ) {
+					$complete = $this->delete_dir_contents( $path ) && $this->fs_rmdir( $path ) && $complete;
 				} else {
-					$this->fs_delete( $path );
+					$complete = $this->fs_delete( $path ) && $complete;
 				}
 			}
+			return $complete;
 		}
 
 		/**

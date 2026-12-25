@@ -164,9 +164,9 @@ msgstr "Antigüedad: %1$s | TTL: %2$ds | Tamaño: %3$s"
 msgid "TTL: %1$ds | Size: %2$s"
 msgstr "TTL: %1$ds | Tamaño: %2$s"
 
-#: includes/class-hspsc-admin.php:745
-msgid "Settings saved. Related caches were refreshed."
-msgstr "Ajustes guardados. Se han actualizado las cachés relacionadas."
+#: includes/class-hspsc-admin.php:662
+msgid "Settings saved."
+msgstr "Ajustes guardados."
 
 #: includes/class-hspsc-admin.php:758
 msgid "All caches cleared."
@@ -1256,14 +1256,18 @@ msgstr ""
 "Antes de iniciar la optimización se crea automáticamente una copia de "
 "seguridad con fecha y hora."
 
-#: includes/class-hspsc-admin.php:2166
+#: includes/class-hspsc-admin.php:2101
 msgid ""
-"Database cleanup deletes revisions, trashed posts, spam comments, and expired"
-" transients. Table optimization can be slow on large databases."
+"Create a backup before cleanup. Cleanup permanently deletes unlocked "
+"revisions, auto-drafts and trashed posts older than seven days, spam and "
+"trashed comments, and expired transients. Only optimization creates a backup"
+" automatically."
 msgstr ""
-"La limpieza de la base de datos elimina revisiones, entradas en la papelera, "
-"comentarios de spam y datos transitorios vencidos. La optimización de tablas "
-"puede ser lenta en bases de datos grandes."
+"Crea una copia de seguridad antes de la limpieza. Se eliminarán "
+"permanentemente las revisiones, los borradores automáticos y las entradas de"
+" la papelera que tengan más de siete días y no estén bloqueados. También se "
+"eliminarán los comentarios de spam y de la papelera y los datos transitorios"
+" caducados. Solo la optimización crea una copia de seguridad automática."
 
 #: includes/class-hspsc-admin.php:2180
 msgid "Made by Helmut Steiner Productions with ❤️ in Vienna"
@@ -1353,3 +1357,27 @@ msgid "Could not prepare the GitHub release package for installation."
 msgstr ""
 "No se ha podido preparar el paquete de la versión de GitHub para su "
 "instalación."
+
+#: includes/class-hspsc-admin.php:801 includes/class-hspsc-admin.php:823 includes/class-hspsc-admin.php:2053
+msgid ""
+"Backups require a private directory outside the web root and InnoDB tables. "
+"Check the hspsc_db_backup_dir setting."
+msgstr ""
+"Las copias de seguridad requieren un directorio privado fuera de la raíz web"
+" y tablas InnoDB. Revisa el ajuste hspsc_db_backup_dir."
+
+#: includes/class-hspsc-admin.php:1808
+msgid ""
+"Network administrators manage the shared object cache drop-in on the main "
+"site of the primary network."
+msgstr ""
+"Los administradores de la red gestionan el archivo dependiente de la caché "
+"de objetos compartida en el sitio principal de la red primaria."
+
+#: includes/class-hspsc-admin.php:686
+msgid ""
+"The cache could not be cleared completely. Check file permissions and clear "
+"all caches again."
+msgstr ""
+"No se ha podido vaciar toda la caché. Comprueba los permisos de los archivos"
+" y vuelve a vaciar todas las cachés."

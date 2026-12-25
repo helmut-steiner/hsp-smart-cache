@@ -103,12 +103,15 @@ class HSPSC_Test_Cached_Object {
 }
 
 class HSPSC_Object_Test extends WP_UnitTestCase {
+	private $generation_backup;
     private $target_file;
     private $target_backup;
     private $had_existing_target;
 
     public function set_up(): void {
         parent::set_up();
+		$generation              = HSPSC_PATH . '/.object-cache-generation';
+		$this->generation_backup = is_file( $generation ) ? file_get_contents( $generation ) : false;
 
         $this->target_file = WP_CONTENT_DIR . '/object-cache.php';
         $this->had_existing_target = file_exists( $this->target_file );
@@ -116,6 +119,12 @@ class HSPSC_Object_Test extends WP_UnitTestCase {
     }
 
     public function tear_down(): void {
+		$generation = HSPSC_PATH . '/.object-cache-generation';
+		if ( false !== $this->generation_backup ) {
+			file_put_contents( $generation, $this->generation_backup );
+		} elseif ( is_file( $generation ) ) {
+			wp_delete_file( $generation );
+		}
         if ( $this->had_existing_target ) {
             if ( false !== $this->target_backup ) {
                 file_put_contents( $this->target_file, $this->target_backup );
@@ -141,6 +150,107 @@ class HSPSC_Object_Test extends WP_UnitTestCase {
         $contents = file_get_contents( $this->target_file );
         $this->assertStringContainsString( 'HSPSC_File_Object_Cache', (string) $contents );
     }
+
+	public function test_reinstall_isolates_options_even_when_an_old_request_finishes_late() {
+		$this->assertTrue( HSPSC_Object::install_dropin() );
+		$old = new HSPSC_Test_Object_Cache();
+		$this->assertTrue( $old->set( 'alloptions', array( 'setting' => 'old' ), 'options' ) );
+		$this->assertTrue( HSPSC_Object::install_dropin() );
+		$this->assertSame( array( 'setting' => 'old' ), ( new HSPSC_Test_Object_Cache() )->get( 'alloptions', 'options' ) );
+
+		$this->assertTrue( HSPSC_Object::remove_dropin() );
+		$this->assertTrue( HSPSC_Object::install_dropin() );
+		$fresh = new HSPSC_Test_Object_Cache();
+		$this->assertFalse( $fresh->get( 'alloptions', 'options', true, $found ) );
+		$this->assertFalse( $found );
+		$this->assertTrue( $fresh->set( 'alloptions', array( 'setting' => 'new' ), 'options' ) );
+		$this->assertTrue( $old->set( 'alloptions', array( 'setting' => 'late' ), 'options' ) );
+		$this->assertSame( array( 'setting' => 'new' ), ( new HSPSC_Test_Object_Cache() )->get( 'alloptions', 'options' ) );
+
+		$fresh->flush();
+		$this->assertTrue( $fresh->set( 'after-flush', 'available' ) );
+		$this->assertSame( 'available', ( new HSPSC_Test_Object_Cache() )->get( 'after-flush' ) );
+	}
+
+	public function test_multisite_dropin_changes_require_an_explicit_action_on_the_primary_site() {
+		$content_dir = trailingslashit( sys_get_temp_dir() ) . 'hspsc-network-' . wp_generate_uuid4();
+		wp_mkdir_p( $content_dir );
+		$body = <<<'PHP'
+define( 'HSPSC_PATH', WP_CONTENT_DIR . '/cache/hspsc' );
+class HSPSC_Settings {
+	const OPTION_KEY = 'hspsc_settings';
+	public static function get( $key ) { return $GLOBALS['enabled']; }
+}
+class HSPSC_Utils {
+	public static function atomic_write( $file, $contents ) { return false !== file_put_contents( $file, $contents ); }
+}
+function is_multisite() { return true; }
+function is_main_site() { return $GLOBALS['main_site']; }
+function is_main_network() { return $GLOBALS['main_network']; }
+function current_user_can( $cap ) { return 'manage_network_options' === $cap && $GLOBALS['network_admin']; }
+function add_action() {}
+function add_filter() {}
+function update_option() {}
+function wp_generate_uuid4() { return '12345678-1234-4123-a123-123456789012'; }
+function trailingslashit( $path ) { return rtrim( $path, '/' ) . '/'; }
+function wp_mkdir_p( $path ) { return mkdir( $path, 0755, true ); }
+function wp_delete_file( $file ) { return unlink( $file ); }
+$target = WP_CONTENT_DIR . '/object-cache.php';
+$checks = array();
+$main_site = $main_network = $network_admin = $enabled = true;
+HSPSC_Object::init();
+$checks[] = ! file_exists( $target );
+HSPSC_Object::sync_dropin();
+$checks[] = is_file( $target );
+$enabled = false;
+HSPSC_Object::init();
+$checks[] = is_file( $target );
+foreach ( array( 'main_site', 'main_network', 'network_admin' ) as $flag ) {
+	$GLOBALS[ $flag ] = false;
+	HSPSC_Object::sync_dropin();
+	$protected = HSPSC_Object::protect_network_setting( array( 'object_cache' => false ), array( 'object_cache' => true ) );
+	$checks[]  = is_file( $target ) && $protected['object_cache'] && ! HSPSC_Object::install_dropin();
+	$GLOBALS[ $flag ] = true;
+}
+HSPSC_Object::sync_dropin();
+$checks[] = ! file_exists( $target );
+echo json_encode( $checks );
+PHP;
+		$script = $this->write_php_script(
+			'require ' . var_export( dirname( __DIR__ ) . '/includes/class-hspsc-object.php', true ) . ';' . $body,
+			$content_dir
+		);
+		try {
+			$result = $this->run_php_script( $script );
+			$this->assertSame( 0, $result['exit'], $result['stderr'] );
+			$this->assertSame( array_fill( 0, 7, true ), json_decode( $result['stdout'], true ) );
+		} finally {
+			wp_delete_file( $script );
+			HSPSC_Utils::delete_dir_contents( $content_dir );
+			rmdir( $content_dir );
+		}
+	}
+
+	public function test_hsp_purges_do_not_flush_another_providers_cache() {
+		global $wp_object_cache;
+		$original        = $wp_object_cache;
+		$wp_object_cache = new class() extends WP_Object_Cache {
+			public $flushes = 0;
+			public function flush() {
+				++$this->flushes;
+				return true;
+			}
+		};
+		try {
+			wp_cache_set( 'other-provider', 'preserved' );
+			HSPSC_Plugin::flush_all_caches();
+			HSPSC_Admin::handle_settings_update( array(), HSPSC_Settings::defaults() );
+			$this->assertSame( 0, $wp_object_cache->flushes );
+			$this->assertSame( 'preserved', wp_cache_get( 'other-provider' ) );
+		} finally {
+			$wp_object_cache = $original;
+		}
+	}
 
     public function test_signing_key_is_derived_once_for_keyed_and_memory_only_instances() {
         $cache = new HSPSC_Test_Derived_Object_Cache();
@@ -661,9 +771,9 @@ class HSPSC_Object_Test extends WP_UnitTestCase {
         }
     }
 
-    private function write_php_script( $body ) {
+    private function write_php_script( $body, $content_dir = WP_CONTENT_DIR ) {
         $path = tempnam( sys_get_temp_dir(), 'hspsc-object-test-' );
-        file_put_contents( $path, '<?php define( "ABSPATH", ' . var_export( ABSPATH, true ) . ' ); define( "WP_CONTENT_DIR", ' . var_export( WP_CONTENT_DIR, true ) . ' );' . $body );
+        file_put_contents( $path, '<?php define( "ABSPATH", ' . var_export( ABSPATH, true ) . ' ); define( "WP_CONTENT_DIR", ' . var_export( $content_dir, true ) . ' );' . $body );
         return $path;
     }
 

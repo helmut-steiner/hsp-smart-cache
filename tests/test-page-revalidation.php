@@ -16,13 +16,11 @@ class HSPSC_Page_Revalidation_Test extends WP_UnitTestCase {
 	 */
 	private function get_match( $field, $encoding = null, $etag = self::ETAG ) {
 		$method = new ReflectionMethod( 'HSPSC_Page', 'get_revalidation_match' );
-		$method->setAccessible( true );
 		return $method->invoke( null, $field, $etag, $encoding );
 	}
 
 	private function invoke_page( $name, ...$args ) {
 		$method = new ReflectionMethod( 'HSPSC_Page', $name );
-		$method->setAccessible( true );
 		return $method->invokeArgs( null, $args );
 	}
 
@@ -281,7 +279,6 @@ class HSPSC_Page_Revalidation_Test extends WP_UnitTestCase {
 	public function test_other_accept_context_validator_cannot_revalidate_the_current_page() {
 		$server = $_SERVER;
 		$method = new ReflectionMethod( 'HSPSC_Page', 'get_cache_file_path' );
-		$method->setAccessible( true );
 		try {
 			$home = wp_parse_url( home_url() );
 			$_SERVER['HTTP_HOST']   = $home['host'] . ( isset( $home['port'] ) ? ':' . $home['port'] : '' );

@@ -192,16 +192,20 @@ class HSPSC_Rebuild {
 	}
 
 	/**
-	 * Clears pending workers and reports during plugin deactivation.
+	 * Clears pending workers and reports during deactivation or a schema upgrade.
 	 *
-	 * @return bool Whether both persisted state and scheduled events were cleared.
+	 * @param bool $legacy_only Preserve jobs started after URL redaction was introduced.
+	 * @return bool Whether cleanup completed.
 	 */
-	public static function reset() {
+	public static function reset( $legacy_only = false ) {
 		$lock = self::lock( true );
 		if ( is_wp_error( $lock ) ) {
 			return false;
 		}
 		try {
+			if ( $legacy_only && ! empty( self::read_job( true )['redacted'] ) ) {
+				return true;
+			}
 			delete_option( self::OPTION );
 			$removed = wp_unschedule_hook( self::HOOK, true );
 			return false !== $removed && ! is_wp_error( $removed ) && false === get_option( self::OPTION );
@@ -223,7 +227,8 @@ class HSPSC_Rebuild {
 			array_filter(
 				$roots,
 				static function ( $root ) {
-					return is_string( $root ) && strlen( $root ) <= self::MAX_URL_LENGTH && '' !== HSPSC_Page::get_url_origin( $root );
+					return is_string( $root ) && strlen( $root ) <= self::MAX_URL_LENGTH && '' !== HSPSC_Page::get_url_origin( $root )
+						&& ! HSPSC_Utils::is_warming_url_excluded( $root );
 				}
 			)
 		);
@@ -236,6 +241,7 @@ class HSPSC_Rebuild {
 			'started_at'      => time(),
 			'finished_at'     => 0,
 			'target'          => $url,
+			'redacted'        => true,
 			'accept'          => $accept,
 			'roots'           => $roots,
 			'origins'         => $origins,
@@ -330,6 +336,9 @@ class HSPSC_Rebuild {
 		if ( ! in_array( $origin, $job['origins'], true ) ) {
 			$record['status'] = $is_sitemap ? 'failed' : 'skipped';
 			$record['reason'] = 'invalid-url';
+		} elseif ( HSPSC_Utils::is_warming_url_excluded( $url ) ) {
+			$record['status'] = $is_sitemap ? 'failed' : 'skipped';
+			$record['reason'] = 'excluded';
 		}
 		if ( $is_sitemap ) {
 			$record['depth'] = $depth;
@@ -337,6 +346,10 @@ class HSPSC_Rebuild {
 				$record['status'] = 'failed';
 				$record['reason'] = 'sitemap-depth-limit';
 			}
+		}
+		if ( 'pending' !== $record['status'] ) {
+			// Keep the digest for deduplication but never checkpoint excluded query values.
+			$record['url'] = self::report_url( $url );
 		}
 		$job[ $bucket ][ $key ] = $record;
 		$job['url_bytes']      += strlen( $url );
@@ -353,7 +366,7 @@ class HSPSC_Rebuild {
 	protected static function record_limit( &$job, $source, $reason ) {
 		if ( ! isset( $job['issues'][ $reason ] ) ) {
 			$job['issues'][ $reason ] = array(
-				'url'    => $source,
+				'url'    => self::report_url( $source ),
 				'status' => 'failed',
 				'reason' => $reason,
 				'type'   => 'sitemap',
@@ -407,12 +420,16 @@ class HSPSC_Rebuild {
 		if ( ! in_array( HSPSC_Page::get_url_origin( $record['url'] ), $job['origins'], true ) ) {
 			$record['status'] = 'sitemaps' === $bucket ? 'failed' : 'skipped';
 			$record['reason'] = 'invalid-url';
+			$record['url']    = self::report_url( $record['url'] );
 			return;
 		}
 		if ( 'pages' === $bucket ) {
 			$result           = HSPSC_Page::warm_public_url( $record['url'], $job['accept'], $job['timeout'] );
 			$record['status'] = $result['status'];
 			$record['reason'] = $result['reason'];
+			if ( 'skipped' === $record['status'] ) {
+				$record['url'] = self::report_url( $record['url'] );
+			}
 			return;
 		}
 		$result                  = HSPSC_Preload::fetch_sitemap( $record['url'], $job['timeout'], self::MAX_DISCOVERY_BYTES - $job['discovery_bytes'] );
@@ -420,6 +437,9 @@ class HSPSC_Rebuild {
 		if ( '' !== $result['reason'] ) {
 			$record['status'] = 'failed';
 			$record['reason'] = $result['reason'];
+			if ( ! self::can_retry( $record ) ) {
+				$record['url'] = self::report_url( $record['url'] );
+			}
 			return;
 		}
 		$record['status'] = 'done';
@@ -575,7 +595,7 @@ class HSPSC_Rebuild {
 	 * @return bool Whether retry should requeue the record.
 	 */
 	protected static function can_retry( $record ) {
-		return 'failed' === $record['status'] && ! in_array( $record['reason'], array( 'invalid-url', 'sitemap-depth-limit' ), true );
+		return 'failed' === $record['status'] && ! in_array( $record['reason'], array( 'invalid-url', 'excluded', 'private-page', 'sitemap-depth-limit' ), true );
 	}
 
 	/**

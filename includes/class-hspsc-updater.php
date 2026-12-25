@@ -24,8 +24,30 @@ class HSPSC_Updater {
 	 */
 	public static function init() {
 		add_filter( 'pre_set_site_transient_update_plugins', array( __CLASS__, 'filter_update_transient' ) );
+		add_filter( 'site_transient_update_plugins', array( __CLASS__, 'filter_cached_offer' ) );
 		add_filter( 'plugins_api', array( __CLASS__, 'filter_plugins_api' ), 20, 3 );
-		add_filter( 'upgrader_source_selection', array( __CLASS__, 'filter_upgrader_source_selection' ), 10, 4 );
+		add_filter( 'upgrader_source_selection', array( __CLASS__, 'filter_upgrader_source_selection' ), 99, 4 );
+	}
+
+	/**
+	 * Discards old source-archive offers before a core upgrader can download them.
+	 *
+	 * @param mixed $transient Cached WordPress plugin updates.
+	 * @return mixed Filtered update list without triggering HTTP requests on reads.
+	 */
+	public static function filter_cached_offer( $transient ) {
+		if ( ! is_object( $transient ) || ! is_array( $transient->response ?? null ) || ! isset( $transient->response[ HSPSC_BASENAME ] ) ) {
+			return $transient;
+		}
+		$offer   = $transient->response[ HSPSC_BASENAME ];
+		$version = $offer->new_version ?? '';
+		if ( ! self::has_standard_installation() || true !== ( $offer->hspsc_verified_package ?? false )
+			|| ! is_string( $version ) || ! self::is_stable_version( $version )
+			|| ! version_compare( $version, HSPSC_VERSION, '>' )
+			|| self::package_url( $version ) !== ( $offer->package ?? '' ) ) {
+			unset( $transient->response[ HSPSC_BASENAME ] );
+		}
+		return $transient;
 	}
 
 	/**
@@ -35,28 +57,19 @@ class HSPSC_Updater {
 	 * @return object Filtered update transient.
 	 */
 	public static function filter_update_transient( $transient ) {
+		$transient = self::filter_cached_offer( $transient );
 		if ( ! is_object( $transient ) || empty( $transient->checked ) || ! is_array( $transient->checked ) ) {
 			return $transient;
 		}
 
 		$plugin_file = HSPSC_BASENAME;
-		if ( ! isset( $transient->checked[ $plugin_file ] ) ) {
+		if ( ! is_string( $transient->checked[ $plugin_file ] ?? null ) ) {
 			return $transient;
 		}
 
-		$release = self::get_latest_release();
-		if ( empty( $release ) ) {
-			return $transient;
-		}
-
-		$latest_version = self::normalize_version( isset( $release['tag_name'] ) ? (string) $release['tag_name'] : '' );
-		if ( '' === $latest_version ) {
-			return $transient;
-		}
-
-		$package_url = self::resolve_package_url( $release );
-
-		$installed_version = isset( $transient->checked[ $plugin_file ] ) ? (string) $transient->checked[ $plugin_file ] : HSPSC_VERSION;
+		$release           = self::has_standard_installation() ? self::get_latest_release() : array();
+		$latest_version    = $release ? substr( $release['tag_name'], 1 ) : '';
+		$installed_version = $transient->checked[ $plugin_file ];
 
 		if ( ! isset( $transient->response ) || ! is_array( $transient->response ) ) {
 			$transient->response = array();
@@ -66,18 +79,19 @@ class HSPSC_Updater {
 			$transient->no_update = array();
 		}
 
-		if ( version_compare( $latest_version, $installed_version, '>' ) ) {
+		if ( '' !== $latest_version && version_compare( $latest_version, $installed_version, '>' ) ) {
 			unset( $transient->no_update[ $plugin_file ] );
 			$transient->response[ $plugin_file ] = (object) array(
-				'id'           => self::repo_url(),
-				'slug'         => self::SLUG,
-				'plugin'       => $plugin_file,
-				'new_version'  => $latest_version,
-				'url'          => self::repo_url(),
-				'package'      => $package_url,
-				'requires'     => '7.1.3',
-				'tested'       => '7.1.3',
-				'requires_php' => '8.4',
+				'id'                     => self::repo_url(),
+				'slug'                   => self::SLUG,
+				'plugin'                 => $plugin_file,
+				'new_version'            => $latest_version,
+				'url'                    => self::repo_url(),
+				'package'                => self::package_url( $latest_version ),
+				'requires'               => '7.1.3',
+				'tested'                 => '7.1.3',
+				'requires_php'           => '8.4',
+				'hspsc_verified_package' => true,
 			);
 		} else {
 			unset( $transient->response[ $plugin_file ] );
@@ -115,10 +129,10 @@ class HSPSC_Updater {
 			return $result;
 		}
 
-		$version       = self::normalize_version( isset( $release['tag_name'] ) ? (string) $release['tag_name'] : '' );
-		$body          = isset( $release['body'] ) ? (string) $release['body'] : '';
-		$published_at  = isset( $release['published_at'] ) ? (string) $release['published_at'] : '';
-		$remote_readme = '' !== $version ? self::get_release_readme( $version ) : '';
+		$version       = substr( $release['tag_name'], 1 );
+		$body          = is_string( $release['body'] ?? null ) ? $release['body'] : '';
+		$published_at  = is_string( $release['published_at'] ?? null ) ? $release['published_at'] : '';
+		$remote_readme = self::get_release_readme( $version );
 		$description   = self::read_readme_description( $remote_readme );
 		$changelog     = self::read_readme_changelog( $remote_readme );
 
@@ -133,7 +147,7 @@ class HSPSC_Updater {
 		return (object) array(
 			'name'           => 'HSP Smart Cache',
 			'slug'           => self::SLUG,
-			'version'        => '' !== $version ? $version : HSPSC_VERSION,
+			'version'        => $version,
 			'author'         => '<a href="https://github.com/' . esc_attr( self::OWNER ) . '">Helmut Steiner</a>',
 			'author_profile' => 'https://github.com/' . self::OWNER,
 			'requires'       => '7.1.3',
@@ -141,7 +155,7 @@ class HSPSC_Updater {
 			'requires_php'   => '8.4',
 			'last_updated'   => '' !== $published_at ? gmdate( 'Y-m-d', strtotime( $published_at ) ) : '',
 			'homepage'       => self::repo_url(),
-			'download_link'  => self::resolve_package_url( $release ),
+			'download_link'  => self::package_url( $version ),
 			'sections'       => array(
 				'description' => self::format_plugin_info_section(
 					'' !== $description ? $description : 'Page caching, minification, CDN rewriting, and file-based object caching with settings UI.'
@@ -152,50 +166,52 @@ class HSPSC_Updater {
 	}
 
 	/**
-	 * Normalizes this plugin update package to its public installation directory.
+	 * Only update an installation whose directory matches the shipped ZIP root.
+	 *
+	 * @return bool Whether WordPress can replace this plugin in place.
+	 */
+	private static function has_standard_installation() {
+		return self::SLUG . '/' . self::SLUG . '.php' === HSPSC_BASENAME && ! is_link( WP_PLUGIN_DIR . '/' . self::SLUG );
+	}
+
+	/**
+	 * Checks extracted contents before core moves the current installation or clears its destination.
 	 *
 	 * @param string|WP_Error $source Extracted package source.
 	 * @param string          $remote_source Temporary package root.
 	 * @param WP_Upgrader     $upgrader WordPress upgrader instance.
 	 * @param array           $hook_extra Update operation metadata.
-	 * @return string|WP_Error Original or normalized source, or a move error.
+	 * @return string|WP_Error Original source, or a validation error.
 	 */
 	public static function filter_upgrader_source_selection( $source, $remote_source, $upgrader, $hook_extra ) {
-		if ( is_wp_error( $source ) || empty( $hook_extra ) || ! is_array( $hook_extra ) ) {
-			return $source;
-		}
-
-		$action  = isset( $hook_extra['action'] ) ? (string) $hook_extra['action'] : '';
-		$type    = isset( $hook_extra['type'] ) ? (string) $hook_extra['type'] : '';
-		$plugins = isset( $hook_extra['plugins'] ) && is_array( $hook_extra['plugins'] ) ? $hook_extra['plugins'] : array();
-
-		if ( 'update' !== $action || 'plugin' !== $type || ! in_array( HSPSC_BASENAME, $plugins, true ) ) {
+		// Both single and bulk updates use "plugin". Bulk updates omit "action" and "type".
+		if ( is_wp_error( $source ) || ! is_array( $hook_extra ) || HSPSC_BASENAME !== ( $hook_extra['plugin'] ?? '' )
+			|| 'plugin' !== ( $hook_extra['type'] ?? 'plugin' ) || 'update' !== ( $hook_extra['action'] ?? 'update' ) ) {
 			return $source;
 		}
 
 		global $wp_filesystem;
-		if ( ! $wp_filesystem ) {
-			return $source;
+		if ( self::has_standard_installation() && is_string( $source ) && is_string( $remote_source ) && '' !== $remote_source
+			&& trailingslashit( $remote_source ) . self::SLUG . '/' === trailingslashit( $source )
+			&& self::SLUG === ( $hook_extra['temp_backup']['slug'] ?? self::SLUG ) && $wp_filesystem ) {
+			$main    = trailingslashit( $source ) . self::SLUG . '.php';
+			$plugin  = $wp_filesystem->is_file( $main ) ? $wp_filesystem->get_contents( $main ) : false;
+			$updates = self::filter_cached_offer( get_site_transient( 'update_plugins' ) );
+			$version = $updates->response[ HSPSC_BASENAME ]->new_version ?? '';
+			if ( is_string( $plugin ) && is_string( $version ) && self::is_stable_version( $version ) ) {
+				$header = substr( $plugin, 0, 8192 );
+				if ( preg_match( '/^[ \t*]*Plugin Name:[ \t]*HSP Smart Cache[ \t]*\r?$/mi', $header )
+					&& preg_match( '/^[ \t*]*Version:[ \t]*([^\s]+)[ \t]*\r?$/mi', $header, $match )
+					&& $version === $match[1] ) {
+					return $source;
+				}
+			}
 		}
 
-		$desired_source = trailingslashit( $remote_source ) . self::SLUG;
-
-		if ( trailingslashit( $source ) === trailingslashit( $desired_source ) ) {
-			return $source;
-		}
-
-		if ( $wp_filesystem->is_dir( $desired_source ) ) {
-			$wp_filesystem->delete( $desired_source, true );
-		}
-
-		if ( ! $wp_filesystem->move( $source, $desired_source, true ) ) {
-			return new WP_Error(
-				'hspsc_updater_move_failed',
-				__( 'Could not prepare the GitHub release package for installation.', 'hsp-smart-cache' )
-			);
-		}
-
-		return $desired_source;
+		return new WP_Error(
+			'hspsc_updater_invalid_package',
+			__( 'Could not prepare the GitHub release package for installation.', 'hsp-smart-cache' )
+		);
 	}
 
 	/**
@@ -207,14 +223,16 @@ class HSPSC_Updater {
 		$cached = get_site_transient( self::RELEASE_TRANSIENT );
 		// An empty array is the cached failure result, distinct from an expired transient.
 		if ( is_array( $cached ) ) {
-			return $cached;
+			return self::has_release_package( $cached ) ? $cached : array();
 		}
 
 		$response = wp_remote_get(
 			self::api_url(),
 			array(
-				'timeout' => 15,
-				'headers' => self::request_headers(),
+				'timeout'             => 15,
+				'headers'             => self::request_headers(),
+				'redirection'         => 0,
+				'limit_response_size' => 262144,
 			)
 		);
 
@@ -230,7 +248,7 @@ class HSPSC_Updater {
 		}
 
 		$release = json_decode( wp_remote_retrieve_body( $response ), true );
-		if ( ! is_array( $release ) || empty( $release['tag_name'] ) ) {
+		if ( ! self::has_release_package( $release ) ) {
 			set_site_transient( self::RELEASE_TRANSIENT, array(), 10 * MINUTE_IN_SECONDS );
 			return array();
 		}
@@ -241,36 +259,48 @@ class HSPSC_Updater {
 	}
 
 	/**
-	 * Prefers a release ZIP asset and falls back to GitHub source archives.
+	 * Checks stable releases against the exact asset created by the release workflow.
 	 *
-	 * @param array $release GitHub release metadata.
-	 * @return string Package URL or an empty string.
+	 * @param mixed $release Decoded GitHub response or cached metadata.
+	 * @return bool Whether the runtime archive is fully uploaded to the expected repository.
 	 */
-	protected static function resolve_package_url( $release ) {
-		if ( isset( $release['assets'] ) && is_array( $release['assets'] ) ) {
-			foreach ( $release['assets'] as $asset ) {
-				$download_url = isset( $asset['browser_download_url'] ) ? (string) $asset['browser_download_url'] : '';
-				if ( '' !== $download_url && substr( strtolower( $download_url ), -4 ) === '.zip' ) {
-					return $download_url;
-				}
+	private static function has_release_package( $release ) {
+		if ( ! is_array( $release ) || false !== ( $release['draft'] ?? null ) || false !== ( $release['prerelease'] ?? null )
+			|| ! is_array( $release['assets'] ?? null ) || ! is_string( $release['tag_name'] ?? null )
+			|| ! str_starts_with( $release['tag_name'], 'v' ) || ! self::is_stable_version( substr( $release['tag_name'], 1 ) ) ) {
+			return false;
+		}
+
+		$url  = self::package_url( substr( $release['tag_name'], 1 ) );
+		$name = basename( $url );
+		foreach ( $release['assets'] as $asset ) {
+			if ( is_array( $asset ) && isset( $asset['name'], $asset['browser_download_url'] ) && 'uploaded' === ( $asset['state'] ?? null )
+				&& $name === $asset['name'] && $url === $asset['browser_download_url']
+				&& ( ! isset( $asset['size'] ) || ( is_int( $asset['size'] ) && $asset['size'] > 0 ) ) ) {
+				return true;
 			}
 		}
-
-		if ( ! empty( $release['zipball_url'] ) ) {
-			return (string) $release['zipball_url'];
-		}
-
-		return '';
+		return false;
 	}
 
 	/**
-	 * Removes a tag prefix and surrounding whitespace from a release version.
+	 * Matches the three numeric version components accepted by release-notes.py.
 	 *
-	 * @param string $version Release tag or version.
-	 * @return string Normalized version.
+	 * @param string $version Version without the tag prefix.
+	 * @return bool Whether the version is stable.
 	 */
-	protected static function normalize_version( $version ) {
-		return ltrim( trim( $version ), 'vV' );
+	private static function is_stable_version( $version ) {
+		return 1 === preg_match( '/\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z/', $version );
+	}
+
+	/**
+	 * Builds the only accepted download URL for a validated version.
+	 *
+	 * @param string $version Stable version without the tag prefix.
+	 * @return string Canonical repository asset URL.
+	 */
+	private static function package_url( $version ) {
+		return self::repo_url() . '/releases/download/v' . $version . '/' . self::SLUG . '-v' . $version . '.zip';
 	}
 
 	/**
@@ -280,8 +310,7 @@ class HSPSC_Updater {
 	 * @return string Tagged readme contents or an empty string.
 	 */
 	protected static function get_release_readme( $version ) {
-		$version = self::normalize_version( $version );
-		if ( '' === $version ) {
+		if ( ! self::is_stable_version( $version ) ) {
 			return '';
 		}
 
@@ -293,8 +322,10 @@ class HSPSC_Updater {
 		$response = wp_remote_get(
 			self::raw_readme_url( $version ),
 			array(
-				'timeout' => 15,
-				'headers' => self::request_headers(),
+				'timeout'             => 15,
+				'headers'             => self::request_headers(),
+				'redirection'         => 0,
+				'limit_response_size' => 262144,
 			)
 		);
 

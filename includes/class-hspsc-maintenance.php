@@ -26,69 +26,58 @@ class HSPSC_Maintenance {
 		$errors   = array();
 		$affected = array();
 
-		$stale_post_where = "p.post_type = 'revision' OR p.post_status IN ('auto-draft','trash')";
+		$posts             = self::cleanup_posts( false );
+		$affected['posts'] = 0;
+		if ( ! empty( $wpdb->last_error ) ) {
+			$errors[] = 'posts';
+		}
+		foreach ( $posts as $row ) {
+			// A lengthy cleanup can overlap an editor session. Check the live row and lock again.
+			$id = (int) $row['ID'];
+			if ( ! self::cleanup_posts( false, $id ) ) {
+				if ( ! empty( $wpdb->last_error ) ) {
+					$errors[] = 'posts';
+				}
+				continue;
+			}
+			$deleted = 'revisions' === $row['cleanup_type'] ? wp_delete_post_revision( $id ) : wp_delete_post( $id, true );
+			if ( $deleted ) {
+				++$affected['posts'];
+			} else {
+				$errors[] = 'posts';
+			}
+		}
 
-		self::run_counted_query(
-			"DELETE cm FROM {$wpdb->commentmeta} cm INNER JOIN {$wpdb->comments} c ON cm.comment_id = c.comment_ID INNER JOIN {$wpdb->posts} p ON c.comment_post_ID = p.ID WHERE {$stale_post_where}",
-			'commentmeta_for_posts',
-			$affected,
-			$errors
-		);
-		self::run_counted_query(
-			"DELETE c FROM {$wpdb->comments} c INNER JOIN {$wpdb->posts} p ON c.comment_post_ID = p.ID WHERE {$stale_post_where}",
-			'comments_for_posts',
-			$affected,
-			$errors
-		);
-		self::run_counted_query(
-			"DELETE pm FROM {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON pm.post_id = p.ID WHERE {$stale_post_where}",
-			'postmeta',
-			$affected,
-			$errors
-		);
-		self::run_counted_query(
-			"DELETE tr FROM {$wpdb->term_relationships} tr INNER JOIN {$wpdb->posts} p ON tr.object_id = p.ID WHERE {$stale_post_where}",
-			'term_relationships',
-			$affected,
-			$errors
-		);
-		self::run_counted_query(
-			"DELETE FROM {$wpdb->posts} WHERE post_type = 'revision' OR post_status IN ('auto-draft','trash')",
-			'posts',
-			$affected,
-			$errors
-		);
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Read only current candidate IDs. Core deletion handles metadata, hooks and cache invalidation.
+		$comments                        = $wpdb->get_col( "SELECT comment_ID FROM {$wpdb->comments} WHERE comment_approved IN ('spam','trash')" );
+		$affected['spam_trash_comments'] = 0;
+		if ( ! empty( $wpdb->last_error ) ) {
+			$errors[] = 'spam_trash_comments';
+		}
+		foreach ( $comments as $id ) {
+			$comment = get_comment( (int) $id );
+			if ( $comment && in_array( $comment->comment_approved, array( 'spam', 'trash' ), true ) ) {
+				if ( wp_delete_comment( (int) $id, true ) ) {
+					++$affected['spam_trash_comments'];
+				} else {
+					$errors[] = 'spam_trash_comments';
+				}
+			}
+		}
 
-		self::run_counted_query(
-			"DELETE cm FROM {$wpdb->commentmeta} cm INNER JOIN {$wpdb->comments} c ON cm.comment_id = c.comment_ID WHERE c.comment_approved IN ('spam','trash')",
-			'spam_trash_commentmeta',
-			$affected,
-			$errors
-		);
-		self::run_counted_query(
-			"DELETE FROM {$wpdb->comments} WHERE comment_approved IN ('spam','trash')",
-			'spam_trash_comments',
-			$affected,
-			$errors
-		);
-
-		// Delete expired transients.
+		// Delete each expired timeout and its exact value together, including orphaned timeouts.
 		$now = time();
-		foreach ( self::get_transient_timeout_prefixes() as $prefix ) {
+		foreach ( self::get_transient_timeout_prefixes() as $prefix => $value_prefix ) {
 			$like = $wpdb->esc_like( $prefix ) . '%';
 			self::run_counted_query(
 				$wpdb->prepare(
-					"DELETE o FROM {$wpdb->options} o INNER JOIN {$wpdb->options} t ON o.option_name = REPLACE(t.option_name, '_timeout', '') WHERE t.option_name LIKE %s AND t.option_value < %d",
+					"DELETE t, o FROM {$wpdb->options} t LEFT JOIN {$wpdb->options} o ON o.option_name = CONCAT(%s, SUBSTRING(t.option_name, %d)) WHERE t.option_name LIKE %s AND t.option_value < %d",
+					$value_prefix,
+					strlen( $prefix ) + 1,
 					$like,
 					$now
 				),
-				$prefix . 'values',
-				$affected,
-				$errors
-			);
-			self::run_counted_query(
-				$wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s AND option_value < %d", $like, $now ),
-				$prefix . 'timeouts',
+				$prefix . 'rows',
 				$affected,
 				$errors
 			);
@@ -179,6 +168,51 @@ class HSPSC_Maintenance {
 	}
 
 	/**
+	 * Uses one eligibility check for cleanup analysis, candidate selection and deletion.
+	 *
+	 * @param bool $count_only Return aggregate counts instead of individual IDs.
+	 * @param int  $post_id Optional immediate recheck of one candidate.
+	 * @return array[] Matching counts or candidate IDs with their categories.
+	 */
+	protected static function cleanup_posts( $count_only, $post_id = 0 ) {
+		global $wpdb;
+
+		$cutoff = current_datetime()->modify( '-7 days' )->format( 'Y-m-d H:i:s' );
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Respect the existing WordPress editor lock window, including installations with longer locks.
+		$window = max( 150, (int) apply_filters( 'wp_check_post_lock_window', 150 ) );
+		$select = $count_only ? 'COUNT(*) AS total' : 'p.ID';
+		$group  = $count_only ? 'GROUP BY cleanup_type' : '';
+		// A parent deletion also removes child revisions. Protect active locks (including the current
+		// editor's own lock), recent revisions and attachments whose deletion would remove media files.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Cleanup needs a live view of rows and editor locks.
+		return $wpdb->get_results(
+			$wpdb->prepare(
+				// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The projection and grouping are fixed SQL alternatives selected above. All variable values are bound.
+				"SELECT {$select}, CASE WHEN p.post_type = 'revision' THEN 'revisions' WHEN p.post_status = 'auto-draft' THEN 'auto_drafts' ELSE 'trashed_posts' END AS cleanup_type
+				FROM {$wpdb->posts} p
+				WHERE (p.post_type = 'revision' OR p.post_status IN ('auto-draft','trash'))
+				AND p.post_type <> 'attachment' AND p.post_modified < %s AND (%d = 0 OR p.ID = %d)
+				AND NOT EXISTS (
+					SELECT 1 FROM {$wpdb->postmeta} m WHERE m.meta_key = '_edit_lock'
+					AND m.post_id IN (p.ID, IF(p.post_type = 'revision', p.post_parent, p.ID))
+					AND CAST(SUBSTRING_INDEX(m.meta_value, ':', 1) AS UNSIGNED) > %d
+				)
+				AND NOT EXISTS (
+					SELECT 1 FROM {$wpdb->posts} r WHERE r.post_parent = p.ID AND r.post_type = 'revision' AND r.post_modified >= %s
+				)
+				{$group}",
+				// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				$cutoff,
+				$post_id,
+				$post_id,
+				time() - $window,
+				$cutoff
+			),
+			ARRAY_A
+		);
+	}
+
+	/**
 	 * Counts supported cleanup candidates without changing database contents.
 	 *
 	 * @return array Counts of stale posts, comments and expired transients.
@@ -188,17 +222,15 @@ class HSPSC_Maintenance {
 
 		$now = time();
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Count current-site cleanup candidates directly so the administrative preview reflects current data.
-		$revisions = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = 'revision'" );
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Count current-site cleanup candidates directly so the administrative preview reflects current data.
-		$auto_drafts = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_status = 'auto-draft'" );
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Count current-site cleanup candidates directly so the administrative preview reflects current data.
-		$trashed_posts = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_status = 'trash'" );
+		$counts        = array_column( self::cleanup_posts( true ), 'total', 'cleanup_type' );
+		$revisions     = (int) ( $counts['revisions'] ?? 0 );
+		$auto_drafts   = (int) ( $counts['auto_drafts'] ?? 0 );
+		$trashed_posts = (int) ( $counts['trashed_posts'] ?? 0 );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Count current-site cleanup candidates directly so the administrative preview reflects current data.
 		$spam_trash_comments        = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->comments} WHERE comment_approved IN ('spam','trash')" );
 		$expired_transient_timeouts = 0;
 		$expired_transient_values   = 0;
-		foreach ( self::get_transient_timeout_prefixes() as $prefix ) {
+		foreach ( self::get_transient_timeout_prefixes() as $prefix => $value_prefix ) {
 			$like = $wpdb->esc_like( $prefix ) . '%';
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Read prepared live timeout counts immediately before maintenance; these time-dependent totals must not be cached.
 			$expired_transient_timeouts += (int) $wpdb->get_var(
@@ -211,7 +243,9 @@ class HSPSC_Maintenance {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Read prepared live transient counts immediately before maintenance; these time-dependent totals must not be cached.
 			$expired_transient_values += (int) $wpdb->get_var(
 				$wpdb->prepare(
-					"SELECT COUNT(o.option_id) FROM {$wpdb->options} o INNER JOIN {$wpdb->options} t ON o.option_name = REPLACE(t.option_name, '_timeout', '') WHERE t.option_name LIKE %s AND t.option_value < %d",
+					"SELECT COUNT(o.option_id) FROM {$wpdb->options} o INNER JOIN {$wpdb->options} t ON o.option_name = CONCAT(%s, SUBSTRING(t.option_name, %d)) WHERE t.option_name LIKE %s AND t.option_value < %d",
+					$value_prefix,
+					strlen( $prefix ) + 1,
 					$like,
 					$now
 				)
@@ -289,7 +323,12 @@ class HSPSC_Maintenance {
 			);
 		}
 
-		self::protect_backup_dir( $dir );
+		if ( ! self::protect_backup_dir( $dir ) ) {
+			return array(
+				'ok'    => false,
+				'error' => 'unsafe_backup_dir',
+			);
+		}
 
 		$compressed = function_exists( 'gzopen' );
 		$filename   = 'hsp-db-backup-' . gmdate( 'Y-m-d_H-i-s' ) . '-' . self::backup_filename_token() . '.sql' . ( $compressed ? '.gz' : '' );
@@ -314,78 +353,31 @@ class HSPSC_Maintenance {
 			}
 		}
 
-		foreach ( $tables as $table ) {
-			if ( '' !== $error ) {
-				break;
-			}
-			$table = (string) $table;
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Read the current schema into the backup using a prepared identifier; SHOW CREATE TABLE does not change the schema.
-			$create_row = $wpdb->get_row( $wpdb->prepare( 'SHOW CREATE TABLE %i', $table ), ARRAY_A );
-			$create_sql = '';
-			if ( is_array( $create_row ) ) {
-				foreach ( $create_row as $value ) {
-					if ( is_string( $value ) && stripos( $value, 'CREATE TABLE' ) === 0 ) {
-						$create_sql = $value;
-						break;
+		if ( '' === $error ) {
+			// A connection lost during export invalidates its snapshot even when wpdb reconnects.
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Read the actual server session identifier before starting the snapshot.
+			$connection = $wpdb->get_var( 'SELECT CONNECTION_ID()' );
+			// SET TRANSACTION applies to the next transaction only and fails inside a caller's existing transaction.
+			if ( ! $connection
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Require repeatable reads for this export only.
+				|| false === $wpdb->query( 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ' )
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- All batches must use one read-only InnoDB snapshot.
+				|| false === $wpdb->query( 'START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY' ) ) {
+				$error = 'snapshot_failed';
+			} else {
+				try {
+					$error = static::write_backup_tables( $tables, $handle, $compressed, $tables_written, $rows_written );
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Recheck the live connection after the last batch, before signing.
+					if ( '' === $error && $wpdb->get_var( 'SELECT CONNECTION_ID()' ) !== $connection ) {
+						$error = 'snapshot_lost';
+					}
+				} finally {
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Release our read-only snapshot on every exit.
+					if ( false === $wpdb->query( 'ROLLBACK' ) ) {
+						$error = 'snapshot_failed';
 					}
 				}
 			}
-
-			if ( '' === $create_sql || ! empty( $wpdb->last_error ) ) {
-				$error = 'schema_read_failed';
-				break;
-			}
-
-			if ( ! static::write_backup_line( $handle, 'DROP TABLE IF EXISTS ' . self::quote_identifier( $table ) . ';', $compressed )
-				|| ! static::write_backup_line( $handle, rtrim( $create_sql, " \t\n\r\0\x0B;" ) . ';', $compressed ) ) {
-				$error = 'write_failed';
-				break;
-			}
-
-			$offset     = 0;
-			$batch_size = 500;
-			do {
-				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Stream current database rows into the backup using prepared identifiers and numeric limits; an object-cache snapshot is unsuitable.
-				$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i LIMIT %d, %d', $table, $offset, $batch_size ), ARRAY_A );
-				if ( ! is_array( $rows ) || ! empty( $wpdb->last_error ) ) {
-					$error = 'rows_read_failed';
-					break;
-				}
-				if ( empty( $rows ) ) {
-					break;
-				}
-
-				foreach ( $rows as $row ) {
-					if ( ! is_array( $row ) || empty( $row ) ) {
-						$error = 'rows_read_failed';
-						break 2;
-					}
-
-					$columns = array_map( array( __CLASS__, 'quote_identifier' ), array_keys( $row ) );
-					$values  = array_map( array( __CLASS__, 'sql_literal' ), array_values( $row ) );
-					if ( ! static::write_backup_line(
-						$handle,
-						'INSERT INTO ' . self::quote_identifier( $table ) . ' (' . implode( ', ', $columns ) . ') VALUES (' . implode( ', ', $values ) . ');',
-						$compressed
-					) ) {
-						$error = 'write_failed';
-						break 2;
-					}
-					++$rows_written;
-				}
-
-				$offset   += $batch_size;
-				$row_count = count( $rows );
-			} while ( $row_count === $batch_size );
-
-			if ( '' !== $error ) {
-				break;
-			}
-			if ( ! static::write_backup_line( $handle, '', $compressed ) ) {
-				$error = 'write_failed';
-				break;
-			}
-			++$tables_written;
 		}
 
 		if ( '' === $error && ! static::write_backup_line( $handle, 'SET FOREIGN_KEY_CHECKS=1;', $compressed ) ) {
@@ -424,6 +416,112 @@ class HSPSC_Maintenance {
 			'tables'         => $tables_written,
 			'rows'           => $rows_written,
 		);
+	}
+
+	/**
+	 * Streams tables from the active read-only snapshot in stable batches.
+	 *
+	 * @param string[] $tables Site-scoped table names.
+	 * @param resource $handle Open backup stream.
+	 * @param bool     $compressed Whether the output stream is compressed.
+	 * @param int      $tables_written Completed table count.
+	 * @param int      $rows_written Completed row count.
+	 * @return string Empty on success, otherwise a stable error code.
+	 */
+	protected static function write_backup_tables( $tables, $handle, $compressed, &$tables_written, &$rows_written ) {
+		global $wpdb;
+
+		foreach ( $tables as $table ) {
+			$table = (string) $table;
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Reject tables that cannot participate in the transaction's snapshot.
+			$engine = $wpdb->get_var( $wpdb->prepare( 'SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s', $table ) );
+			if ( 'innodb' !== strtolower( (string) $engine ) ) {
+				return 'unsupported_engine';
+			}
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Determine the complete primary key, including every part of composite keys.
+			$fields = $wpdb->get_results( $wpdb->prepare( 'SHOW COLUMNS FROM %i', $table ), ARRAY_A );
+			if ( empty( $fields ) || ! empty( $wpdb->last_error ) ) {
+				return 'schema_read_failed';
+			}
+			$keys = array();
+			foreach ( $fields as $field ) {
+				if ( preg_match( '/(?:VIRTUAL|STORED) GENERATED|INVISIBLE/i', $field['Extra'] ) ) {
+					return 'unsupported_schema';
+				}
+				if ( 'PRI' === $field['Key'] ) {
+					$keys[] = $field['Field'];
+				}
+			}
+
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Read the current schema into the backup using a prepared identifier; SHOW CREATE TABLE does not change the schema.
+			$create_row = $wpdb->get_row( $wpdb->prepare( 'SHOW CREATE TABLE %i', $table ), ARRAY_A );
+			$create_sql = '';
+			if ( is_array( $create_row ) ) {
+				foreach ( $create_row as $value ) {
+					if ( is_string( $value ) && stripos( $value, 'CREATE TABLE' ) === 0 ) {
+						$create_sql = $value;
+						break;
+					}
+				}
+			}
+
+			if ( '' === $create_sql || ! empty( $wpdb->last_error ) ) {
+				return 'schema_read_failed';
+			}
+
+			if ( ! self::is_allowed_restore_statement( $create_sql ) ) {
+				return 'unsupported_schema';
+			}
+			if ( ! static::write_backup_line( $handle, 'DROP TABLE IF EXISTS ' . self::quote_identifier( $table ) . ';', $compressed )
+				|| ! static::write_backup_line( $handle, rtrim( $create_sql, " \t\n\r\0\x0B;" ) . ';', $compressed ) ) {
+				return 'write_failed';
+			}
+
+			// Without a unique order, allow only a complete table in one bounded read.
+			$offset     = 0;
+			$batch_size = $keys ? 500 : 501;
+			$order      = $keys ? ' ORDER BY ' . implode( ', ', array_fill( 0, count( $keys ), '%i' ) ) : '';
+			do {
+				$args = array_merge( array( $table ), $keys, array( $offset, $batch_size ) );
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Only fixed SQL and one %i per key column are concatenated. All identifiers and limits are prepared for each snapshot read.
+				$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i' . $order . ' LIMIT %d, %d', ...$args ), ARRAY_A );
+				if ( ! $keys && is_array( $rows ) && count( $rows ) === $batch_size ) {
+					return 'missing_primary_key';
+				}
+				if ( ! is_array( $rows ) || ! empty( $wpdb->last_error ) ) {
+					return 'rows_read_failed';
+				}
+				if ( empty( $rows ) ) {
+					break;
+				}
+
+				foreach ( $rows as $row ) {
+					if ( ! is_array( $row ) || empty( $row ) ) {
+						return 'rows_read_failed';
+					}
+
+					$columns = array_map( array( __CLASS__, 'quote_identifier' ), array_keys( $row ) );
+					$values  = array_map( array( __CLASS__, 'sql_literal' ), array_values( $row ) );
+					$insert  = 'INSERT INTO ' . self::quote_identifier( $table ) . ' (' . implode( ', ', $columns ) . ') VALUES (' . implode( ', ', $values ) . ');';
+					if ( ! self::is_allowed_restore_statement( $insert ) ) {
+						return 'unsupported_insert';
+					}
+					if ( ! static::write_backup_line( $handle, $insert, $compressed ) ) {
+						return 'write_failed';
+					}
+					++$rows_written;
+				}
+
+				$offset   += $batch_size;
+				$row_count = count( $rows );
+			} while ( $row_count === $batch_size );
+
+			if ( ! static::write_backup_line( $handle, '', $compressed ) ) {
+				return 'write_failed';
+			}
+			++$tables_written;
+		}
+		return '';
 	}
 
 	/**
@@ -677,11 +775,11 @@ class HSPSC_Maintenance {
 
 		// Validate the entire backup before running even its first DROP or INSERT.
 		$foreign_keys_disabled = false;
-		foreach ( $statements as $statement ) {
+		foreach ( $statements as $index => $statement ) {
 			$statement_info = self::get_restore_statement_info( $statement );
 			if ( empty( $statement_info['allowed'] ) ) {
 				++$result['skipped'];
-				$result['skipped_statements'][] = self::build_skipped_restore_statement( $statement, $statement_info );
+				$result['skipped_statements'][] = self::restore_diagnostic( $index + 1, $statement_info );
 			}
 		}
 		if ( $result['skipped'] > 0 ) {
@@ -690,14 +788,20 @@ class HSPSC_Maintenance {
 			return $result;
 		}
 
-		foreach ( $statements as $statement ) {
+		foreach ( $statements as $index => $statement ) {
 			$statement_info = self::get_restore_statement_info( $statement );
 			if ( empty( $statement_info['allowed'] ) ) {
 				continue;
 			}
 
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- The signed current-site backup was fully preflighted above against the SQL allowlist; execute its exact statements and clear caches on success.
-			$query_result = $wpdb->query( $statement );
+			// WordPress database error pages and logs may otherwise include the full failed row.
+			$previous = $wpdb->suppress_errors();
+			try {
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- The signed current-site backup was fully preflighted above against the SQL allowlist; execute its exact statements and clear caches on success.
+				$query_result = $wpdb->query( $statement );
+			} finally {
+				$wpdb->suppress_errors( $previous );
+			}
 			if ( false === $query_result ) {
 				if ( $foreign_keys_disabled ) {
 					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Restore this connection setting after a failed restore statement; it is fixed SQL and cannot be cached.
@@ -719,7 +823,7 @@ class HSPSC_Maintenance {
 						'skipped_statements' => $result['skipped_statements'],
 						'tables'             => $result['tables'],
 						'statement'          => $result['executed'] + 1,
-						'failed_statement'   => self::preview_sql_statement( $statement ),
+						'failure'            => self::restore_diagnostic( $index + 1, $statement_info ),
 					)
 				);
 			}
@@ -874,8 +978,8 @@ class HSPSC_Maintenance {
 	 */
 	protected static function get_transient_timeout_prefixes() {
 		return array(
-			'_transient_timeout_',
-			'_site_transient_timeout_',
+			'_transient_timeout_'      => '_transient_',
+			'_site_transient_timeout_' => '_site_transient_',
 		);
 	}
 
@@ -1301,13 +1405,7 @@ class HSPSC_Maintenance {
 		if ( 'drop' === $type ) {
 			$safe = (bool) preg_match( '/^\s*DROP\s+TABLE\s+IF\s+EXISTS\s+' . $identifier . '\s*;?\s*$/iD', $statement );
 		} elseif ( 'insert' === $type ) {
-			// Generated backups contain literal rows, never SELECTs or SQL expressions.
-			$literal = "(?:NULL|0|1|'(?:[^'\\\\]|\\\\.|'')*')";
-			$safe    = (bool) preg_match(
-				'/^\s*INSERT\s+INTO\s+' . $identifier . '\s*\(\s*' . $identifier . '(?:\s*,\s*' . $identifier . ')*\s*\)\s+VALUES\s*\(\s*'
-				. $literal . '(?:\s*,\s*' . $literal . ')*\s*\)\s*;?\s*$/isD',
-				$statement
-			);
+			$safe = self::is_literal_insert( $statement, $identifier );
 		} elseif ( preg_match( '/^\s*CREATE\s+TABLE\s+' . $identifier . '\s*\(/i', $statement ) ) {
 			// Remove string literals before inspecting schema keywords and references.
 			$schema          = preg_replace( "/'(?:[^'\\\\]|\\\\.|'')*'/s", "''", $statement );
@@ -1346,33 +1444,76 @@ class HSPSC_Maintenance {
 	}
 
 	/**
-	 * Formats a rejected statement for privileged restore diagnostics.
+	 * Parses a single literal row without PCRE recursion over potentially large values.
 	 *
-	 * @param string $statement Rejected SQL statement.
-	 * @param array  $statement_info Result of the restore allowlist validation.
-	 * @return array Rejection reason, table and abbreviated SQL preview.
+	 * @param string $statement Authenticated INSERT statement.
+	 * @param string $identifier Fixed identifier pattern shared with the schema check.
+	 * @return bool Whether each listed column has exactly one supported literal.
 	 */
-	protected static function build_skipped_restore_statement( $statement, $statement_info ) {
-		return array(
-			'reason'    => isset( $statement_info['reason'] ) ? $statement_info['reason'] : 'unknown',
-			'table'     => isset( $statement_info['table'] ) ? $statement_info['table'] : '',
-			'statement' => self::preview_sql_statement( $statement ),
-		);
+	protected static function is_literal_insert( $statement, $identifier ) {
+		$header = '/^\s*INSERT\s+INTO\s+' . $identifier . '\s*\(\s*(' . $identifier . '(?:\s*,\s*' . $identifier . ')*)\s*\)\s+VALUES\s*\(\s*/i';
+		if ( ! preg_match( $header, $statement, $matches ) ) {
+			return false;
+		}
+
+		$columns = 1 + substr_count( $matches[1], ',' );
+		$offset  = strlen( $matches[0] );
+		$length  = strlen( $statement );
+		$space   = " \t\r\n\v\f";
+		while ( $offset < $length && $columns > 0 ) {
+			if ( "'" === $statement[ $offset ] ) {
+				++$offset;
+				// Skip ordinary bytes as a span. Escaped bytes and doubled quotes stay in the value.
+				while ( true ) {
+					$offset += strcspn( $statement, "'\\", $offset );
+					if ( $offset >= $length ) {
+						return false;
+					}
+					$char = $statement[ $offset++ ];
+					if ( "'" === $char && ( $offset === $length || "'" !== $statement[ $offset ] ) ) {
+						break;
+					}
+					if ( $offset >= $length ) {
+						return false;
+					}
+					++$offset;
+				}
+			} elseif ( '0' === $statement[ $offset ] || '1' === $statement[ $offset ] ) {
+				++$offset;
+			} elseif ( 0 === substr_compare( $statement, 'NULL', $offset, 4, true ) ) {
+				$offset += 4;
+			} else {
+				return false;
+			}
+
+			--$columns;
+			$offset += strspn( $statement, $space, $offset );
+			if ( 0 === $columns ) {
+				return (bool) preg_match( '/\G\)\s*;?\s*$/D', $statement, $unused, 0, $offset );
+			}
+			if ( $offset >= $length || ',' !== $statement[ $offset ] ) {
+				return false;
+			}
+			++$offset;
+			$offset += strspn( $statement, $space, $offset );
+		}
+		return false;
 	}
 
 	/**
-	 * Condenses a SQL statement into a bounded administrative diagnostic preview.
+	 * Reports only structured identifiers, never SQL text or row values.
 	 *
-	 * @param string $statement SQL statement to summarize.
-	 * @return string Single-line preview of at most 220 bytes.
+	 * @param int   $number One-based statement number.
+	 * @param array $info Result of the restore allowlist validation.
+	 * @return array Safe diagnostic fields for administrator feedback.
 	 */
-	protected static function preview_sql_statement( $statement ) {
-		$statement = preg_replace( '/\s+/', ' ', trim( (string) $statement ) );
-		if ( strlen( $statement ) > 220 ) {
-			$statement = substr( $statement, 0, 217 ) . '...';
-		}
-
-		return $statement;
+	protected static function restore_diagnostic( $number, $info ) {
+		return array(
+			'number' => $number,
+			'type'   => $info['type'],
+			'table'  => self::is_wp_table( $info['table'] ) ? $info['table'] : '',
+			'reason' => $info['reason'],
+		);
 	}
 
 	/**
@@ -1387,31 +1528,51 @@ class HSPSC_Maintenance {
 	}
 
 	/**
-	 * Creates index and web-server deny files in the existing backup directory.
+	 * Rejects web-served paths even if the host ignores Apache and IIS deny files.
 	 *
-	 * @param string $dir Validated absolute backup directory.
-	 * @return void
+	 * @param string $dir Absolute backup directory.
+	 * @return bool Whether the resolved directory is outside known public roots.
+	 */
+	protected static function is_private_backup_dir( $dir ) {
+		$resolved = realpath( $dir );
+		if ( false === $resolved || is_link( $dir ) ) {
+			return false;
+		}
+
+		$roots = array( ABSPATH, WP_CONTENT_DIR );
+		if ( ! empty( $_SERVER['DOCUMENT_ROOT'] ) ) {
+			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Validate a local server filesystem path with realpath below, preserving legitimate spaces and special characters.
+			$roots[] = wp_unslash( $_SERVER['DOCUMENT_ROOT'] );
+		} elseif ( self::get_default_backup_dir() === $dir ) {
+			// An unknown document root requires an explicitly configured private directory.
+			return false;
+		}
+
+		$directory = strtolower( trailingslashit( wp_normalize_path( $resolved ) ) );
+		foreach ( $roots as $root ) {
+			$public = realpath( $root );
+			if ( false === $public || str_starts_with( $directory, strtolower( trailingslashit( wp_normalize_path( $public ) ) ) ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Verifies the backup location and protection files before opening any dump.
+	 *
+	 * @param string $dir Existing absolute backup directory.
+	 * @return bool Whether all required protections are in place.
 	 */
 	protected static function protect_backup_dir( $dir ) {
-		if ( ! is_dir( $dir ) ) {
-			return;
+		if ( ! is_dir( $dir ) || ! self::is_private_backup_dir( $dir ) ) {
+			return false;
 		}
 
-		$index = trailingslashit( $dir ) . 'index.php';
-		if ( ! file_exists( $index ) ) {
-			HSPSC_Utils::atomic_write( $index, "<?php\n// Silence is golden.\n" );
-		}
-
-		$htaccess = trailingslashit( $dir ) . '.htaccess';
-		if ( ! file_exists( $htaccess ) ) {
-			HSPSC_Utils::atomic_write( $htaccess, "Require all denied\nDeny from all\n" );
-		}
-
-		$web_config = trailingslashit( $dir ) . 'web.config';
-		if ( ! file_exists( $web_config ) ) {
-			HSPSC_Utils::atomic_write(
-				$web_config,
-				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		$files = array(
+			'index.php'  => "<?php\n// Silence is golden.\n",
+			'.htaccess'  => "Require all denied\nDeny from all\n",
+			'web.config' => "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
 				. "<configuration>\n"
 				. "  <system.webServer>\n"
 				. "    <security>\n"
@@ -1421,8 +1582,18 @@ class HSPSC_Maintenance {
 				. "      </authorization>\n"
 				. "    </security>\n"
 				. "  </system.webServer>\n"
-				. "</configuration>\n"
-			);
+				. "</configuration>\n",
+		);
+		foreach ( $files as $name => $contents ) {
+			$path = trailingslashit( $dir ) . $name;
+			if ( is_link( $path ) || ( ! file_exists( $path ) && ! HSPSC_Utils::atomic_write( $path, $contents ) ) ) {
+				return false;
+			}
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Compare fixed local deny files without replacing custom rules.
+			if ( ! is_file( $path ) || ! is_readable( $path ) || file_get_contents( $path ) !== $contents ) {
+				return false;
+			}
 		}
+		return true;
 	}
 }

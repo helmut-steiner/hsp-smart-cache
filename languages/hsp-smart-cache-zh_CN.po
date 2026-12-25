@@ -159,9 +159,9 @@ msgstr "已缓存：%1$s | TTL：%2$d秒 | 大小：%3$s"
 msgid "TTL: %1$ds | Size: %2$s"
 msgstr "TTL：%1$d秒 | 大小：%2$s"
 
-#: includes/class-hspsc-admin.php:745
-msgid "Settings saved. Related caches were refreshed."
-msgstr "设置已保存，相关缓存已刷新。"
+#: includes/class-hspsc-admin.php:662
+msgid "Settings saved."
+msgstr "设置已保存。"
 
 #: includes/class-hspsc-admin.php:758
 msgid "All caches cleared."
@@ -1150,11 +1150,14 @@ msgid ""
 "A timestamped backup is created automatically before optimization starts."
 msgstr "优化开始前会自动创建带时间戳的备份。"
 
-#: includes/class-hspsc-admin.php:2166
+#: includes/class-hspsc-admin.php:2101
 msgid ""
-"Database cleanup deletes revisions, trashed posts, spam comments, and expired"
-" transients. Table optimization can be slow on large databases."
-msgstr "数据库清理会删除修订版本、回收站中的文章、垃圾评论和已过期的临时缓存。对于大型数据库，数据表优化可能较慢。"
+"Create a backup before cleanup. Cleanup permanently deletes unlocked "
+"revisions, auto-drafts and trashed posts older than seven days, spam and "
+"trashed comments, and expired transients. Only optimization creates a backup"
+" automatically."
+msgstr ""
+"清理前请先创建备份。清理操作会永久删除超过七天且未锁定的修订版本、自动草稿和回收站中的文章，还会删除垃圾评论、回收站中的评论和已过期的临时数据。只有优化操作会自动创建备份。"
 
 #: includes/class-hspsc-admin.php:2180
 msgid "Made by Helmut Steiner Productions with ❤️ in Vienna"
@@ -1233,3 +1236,21 @@ msgstr "对象缓存已启用，但缺少替换插件。"
 #: includes/class-hspsc-updater.php:194
 msgid "Could not prepare the GitHub release package for installation."
 msgstr "无法准备 GitHub 发布包以供安装。"
+
+#: includes/class-hspsc-admin.php:801 includes/class-hspsc-admin.php:823 includes/class-hspsc-admin.php:2053
+msgid ""
+"Backups require a private directory outside the web root and InnoDB tables. "
+"Check the hspsc_db_backup_dir setting."
+msgstr "备份需要位于网站根目录之外的私有目录和 InnoDB 表。请检查 hspsc_db_backup_dir 设置。"
+
+#: includes/class-hspsc-admin.php:1808
+msgid ""
+"Network administrators manage the shared object cache drop-in on the main "
+"site of the primary network."
+msgstr "网络管理员可在主网络的主站点上管理共享的对象缓存增强插件。"
+
+#: includes/class-hspsc-admin.php:686
+msgid ""
+"The cache could not be cleared completely. Check file permissions and clear "
+"all caches again."
+msgstr "未能完全清空缓存。请检查文件权限，然后重新清空所有缓存。"

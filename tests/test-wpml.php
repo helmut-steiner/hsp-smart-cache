@@ -61,7 +61,6 @@ class HSPSC_WPML_Test extends WP_UnitTestCase {
 		}
 		foreach ( array( 'buffer_started' => false, 'buffer_level' => 0, 'buffer_cache_file' => null ) as $name => $value ) {
 			$property = new ReflectionProperty( 'HSPSC_Page', $name );
-			$property->setAccessible( true );
 			$property->setValue( null, $value );
 		}
 		$_SERVER               = $this->server;
@@ -130,7 +129,6 @@ class HSPSC_WPML_Test extends WP_UnitTestCase {
 
 	private function invoke_page( $method, ...$args ) {
 		$reflection = new ReflectionMethod( 'HSPSC_Page', $method );
-		$reflection->setAccessible( true );
 		return $reflection->invokeArgs( null, $args );
 	}
 

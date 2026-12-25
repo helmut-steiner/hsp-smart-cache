@@ -170,6 +170,38 @@ class HSPSC_Static_Assets_Test extends WP_UnitTestCase {
         $this->assertStringContainsString( 'no-cache, max-age=0, must-revalidate', $updated );
     }
 
+	/** @dataProvider htaccess_line_endings */
+	public function test_rule_updates_preserve_the_exact_surrounding_directives( $eol ) {
+		global $wp_filesystem;
+		$wp_filesystem                         = new HSPSC_Static_Assets_FS_Mock();
+		$htaccess                              = ABSPATH . '.htaccess';
+		$wp_filesystem->existing[ $htaccess ]  = true;
+		$before                                = '# Keep this comment  ' . $eol;
+		$after                                 = 'Options -Indexes' . $eol . '# Keep final comment';
+		$old                                   = HSPSC_Static_Assets::HTACCESS_BEGIN . $eol . 'Old' . $eol . HSPSC_Static_Assets::HTACCESS_END . $eol;
+		$wp_filesystem->contents[ $htaccess ]  = $before . $old . $after;
+		$options                               = array_merge( HSPSC_Settings::defaults(), array( 'static_asset_auto_write' => true ) );
+		$rules                                 = HSPSC_Static_Assets::get_htaccess_rules( $options['static_asset_ttl'], $options['static_asset_immutable'] );
+		HSPSC_Static_Assets::apply_rules( null, $options );
+		$this->assertSame( $before . str_replace( "\n", $eol, $rules ) . $after, $wp_filesystem->contents[ $htaccess ] );
+
+		$options['static_asset_cache'] = false;
+		HSPSC_Static_Assets::apply_rules( null, $options );
+		$this->assertSame( $before . $after, $wp_filesystem->contents[ $htaccess ] );
+	}
+
+	public static function htaccess_line_endings() {
+		return array( 'LF' => array( "\n" ), 'CRLF' => array( "\r\n" ) );
+	}
+
+	public function test_incomplete_or_embedded_markers_do_not_remove_foreign_lines() {
+		$begin = HSPSC_Static_Assets::HTACCESS_BEGIN;
+		$end   = HSPSC_Static_Assets::HTACCESS_END;
+		foreach ( array( "Note $begin\nOptions -Indexes\n$end\n", "$begin\nOptions -Indexes\n$end suffix\n", "$begin\n$begin\n$end\n" ) as $file ) {
+			$this->assertSame( $file, HSPSC_Static_Assets::replace_htaccess_block( $file, '' ) );
+		}
+	}
+
     public function test_apply_rules_removes_block_when_disabled() {
         global $wp_filesystem;
         $wp_filesystem = new HSPSC_Static_Assets_FS_Mock();

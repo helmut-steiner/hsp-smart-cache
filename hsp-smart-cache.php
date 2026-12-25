@@ -2,7 +2,7 @@
 /**
  * Plugin Name: HSP Smart Cache
  * Description: Page caching, minification, CDN rewriting, and file-based object cache with settings UI.
- * Version: 0.11.0
+ * Version: 0.11.1
  * Requires at least: 7.1.3
  * Requires PHP: 8.4
  * Update URI: https://github.com/helmut-steiner/hsp-smart-cache
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'HSPSC_VERSION', '0.11.0' );
+define( 'HSPSC_VERSION', '0.11.1' );
 define( 'HSPSC_BASENAME', plugin_basename( __FILE__ ) );
 define( 'HSPSC_PATH', WP_CONTENT_DIR . '/cache/hspsc' );
 define( 'HSPSC_URL', content_url( '/cache/hspsc' ) );
@@ -51,7 +51,7 @@ require_once __DIR__ . '/includes/class-hspsc-updater.php';
  * Bootstraps plugin modules and shared cache invalidation.
  */
 class HSPSC_Plugin {
-	const CACHE_SCHEMA = 6;
+	const CACHE_SCHEMA = 7;
 
 	/**
 	 * Initializes modules and registers lifecycle invalidation hooks.
@@ -90,7 +90,8 @@ class HSPSC_Plugin {
 		add_action( 'delete_term', array( __CLASS__, 'flush_all_caches' ) );
 		add_action( 'comment_post', array( __CLASS__, 'handle_comment_change' ) );
 		add_action( 'edit_comment', array( __CLASS__, 'handle_comment_change' ) );
-		add_action( 'deleted_comment', array( __CLASS__, 'handle_comment_change' ) );
+		add_action( 'deleted_comment', array( __CLASS__, 'handle_comment_change' ), 10, 2 );
+		add_action( 'transition_comment_status', array( __CLASS__, 'handle_comment_status' ), 10, 3 );
 		add_action( 'switch_theme', array( __CLASS__, 'flush_all_caches' ) );
 		add_action( 'activated_plugin', array( __CLASS__, 'flush_render_caches' ), 10, 0 );
 		add_action( 'deactivated_plugin', array( __CLASS__, 'flush_render_caches' ), 10, 0 );
@@ -117,7 +118,11 @@ class HSPSC_Plugin {
 			return;
 		}
 
-		self::flush_render_caches();
+		// Discard earlier rebuild reports that could contain excluded query parameters.
+		$reset = ! get_option( HSPSC_Rebuild::OPTION ) || HSPSC_Rebuild::reset( true );
+		if ( ! self::flush_render_caches() || ! $reset ) {
+			return;
+		}
 		// Refresh only installations that already opted into managed server rules.
 		HSPSC_Static_Assets::apply_rules( null, HSPSC_Settings::get_all() );
 		update_option( 'hspsc_cache_schema', self::CACHE_SCHEMA, false );
@@ -142,19 +147,22 @@ class HSPSC_Plugin {
 
 	/**
 	 * Clears page, generated-asset, and persistent object caches.
+	 *
+	 * @return bool Whether all applicable caches were cleared.
 	 */
 	public static function flush_all_caches() {
-		HSPSC_Page::clear_cache();
-		HSPSC_Minify::clear_cache();
-		HSPSC_Object::flush_cache();
+		$rendered = self::flush_render_caches();
+		return HSPSC_Object::flush_cache() && $rendered;
 	}
 
 	/**
 	 * Clears page and generated-asset caches without flushing objects.
+	 *
+	 * @return bool Whether both purges succeeded.
 	 */
 	public static function flush_render_caches() {
-		HSPSC_Page::clear_cache();
-		HSPSC_Minify::clear_cache();
+		$pages = HSPSC_Page::clear_cache();
+		return HSPSC_Minify::clear_cache() && $pages;
 	}
 
 	/**
@@ -209,12 +217,26 @@ class HSPSC_Plugin {
 	}
 
 	/**
-	 * Invalidates pages affected by a changed comment.
+	 * Invalidates public comment lists and counts when visibility changes.
 	 *
-	 * @param int $comment_id Changed comment ID.
+	 * @param string     $new_status New normalized status.
+	 * @param string     $old_status Previous normalized status.
+	 * @param WP_Comment $comment Affected comment.
 	 */
-	public static function handle_comment_change( $comment_id ) {
-		$comment = get_comment( $comment_id );
+	public static function handle_comment_status( $new_status, $old_status, $comment ) {
+		if ( $new_status !== $old_status && ( 'approved' === $new_status || 'approved' === $old_status ) ) {
+			self::handle_comment_change( $comment->comment_ID, $comment );
+		}
+	}
+
+	/**
+	 * Invalidates pages affected by a changed comment, including after deletion.
+	 *
+	 * @param int             $comment_id Changed comment ID.
+	 * @param WP_Comment|null $comment Original comment supplied by WordPress.
+	 */
+	public static function handle_comment_change( $comment_id, $comment = null ) {
+		$comment = $comment instanceof WP_Comment ? $comment : get_comment( $comment_id );
 		if ( ! $comment || empty( $comment->comment_post_ID ) ) {
 			return;
 		}
@@ -292,7 +314,7 @@ class HSPSC_Plugin {
 	}
 
 	/**
-	 * Recognizes commerce and builder options that can change rendered output.
+	 * Recognizes WordPress, commerce and builder options that can change rendered output.
 	 *
 	 * @param string $option Option name to inspect.
 	 * @return bool Whether the option affects render caches.
@@ -301,6 +323,10 @@ class HSPSC_Plugin {
 		$option = (string) $option;
 		if ( '' === $option || HSPSC_Settings::OPTION_KEY === $option ) {
 			return false;
+		}
+
+		if ( in_array( $option, array( 'show_on_front', 'page_on_front', 'page_for_posts', 'blogname', 'blogdescription', 'posts_per_page', 'permalink_structure' ), true ) ) {
+			return true;
 		}
 
 		if ( in_array( $option, array( 'fluent_cart_store_settings', 'woocommerce_cart_page_id', 'woocommerce_checkout_page_id', 'woocommerce_myaccount_page_id', 'woocommerce_currency', 'woocommerce_prices_include_tax', 'woocommerce_tax_display_shop' ), true ) ) {

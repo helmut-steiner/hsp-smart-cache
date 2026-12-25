@@ -36,7 +36,6 @@ class HSPSC_Public_Warming_Test extends WP_UnitTestCase {
 
 	private function invoke_page( $name, ...$args ) {
 		$method = new ReflectionMethod( 'HSPSC_Page', $name );
-		$method->setAccessible( true );
 		return $method->invokeArgs( null, $args );
 	}
 

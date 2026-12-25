@@ -3,7 +3,6 @@
 class HSPSC_Page_Test extends WP_UnitTestCase {
 	protected function invoke_page( $name, ...$args ) {
 		$method = new ReflectionMethod( 'HSPSC_Page', $name );
-		$method->setAccessible( true );
 		return $method->invokeArgs( null, $args );
 	}
 
@@ -191,14 +190,12 @@ class HSPSC_Page_Test extends WP_UnitTestCase {
     protected function get_cache_path_for_url( $url ) {
         $ref = new ReflectionClass( 'HSPSC_Page' );
         $method = $ref->getMethod( 'get_cache_file_path_for_url' );
-        $method->setAccessible( true );
         return $method->invoke( null, $url );
     }
 
     protected function get_current_cache_path() {
         $ref = new ReflectionClass( 'HSPSC_Page' );
         $method = $ref->getMethod( 'get_cache_file_path' );
-        $method->setAccessible( true );
         return $method->invoke( null );
     }
 

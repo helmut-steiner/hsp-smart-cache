@@ -739,7 +739,7 @@ class HSPSC_Page {
 			'enabled' => (bool) HSPSC_Settings::get( 'page_cache' ),
 			'file'    => $file,
 			'exists'  => (bool) $exists,
-			'fresh'   => $exists && null !== $age && $age <= $ttl,
+			'fresh'   => $exists && null !== $age && $age <= $ttl && false !== self::get_cache_generation(),
 			'age'     => $age,
 			'ttl'     => $ttl,
 			'size'    => $exists ? (int) filesize( $file ) : 0,
@@ -871,7 +871,7 @@ class HSPSC_Page {
 	 * @return array|false Open handle and content validator, or false for a miss.
 	 */
 	protected static function open_cache_snapshot( $cache_file, $ttl, $max_size = null ) {
-		if ( is_link( $cache_file ) ) {
+		if ( is_link( $cache_file ) || false === self::get_cache_generation() ) {
 			return false;
 		}
 		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- A missing or concurrently removed local cache is an ordinary miss; validate the opened snapshot before sending headers.
@@ -1025,7 +1025,9 @@ class HSPSC_Page {
 	 * @return string|false Generation, or false for unreadable/corrupt state.
 	 */
 	protected static function read_cache_generation( $lock ) {
-		rewind( $lock );
+		if ( ! rewind( $lock ) || file_exists( HSPSC_PATH . '/.page-purge-failed' ) ) {
+			return false;
+		}
 		$generation = stream_get_contents( $lock, 64 );
 		if ( '' === $generation ) {
 			return self::advance_cache_generation( $lock );
@@ -1041,11 +1043,19 @@ class HSPSC_Page {
 	 */
 	protected static function advance_cache_generation( $lock ) {
 		$generation = str_replace( '-', '', wp_generate_uuid4() );
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- Write under the existing flock without replacing the stable state inode.
-		if ( ! rewind( $lock ) || ! ftruncate( $lock, 0 ) || strlen( $generation ) !== fwrite( $lock, $generation ) || ! fflush( $lock ) ) {
-			return false;
-		}
-		return $generation;
+		return self::write_cache_state( $lock, $generation ) ? $generation : false;
+	}
+
+	/**
+	 * Overwrites the locked record without temporarily exposing an empty state.
+	 *
+	 * @param resource $lock Stable state stream under exclusive lock.
+	 * @param string   $state Generation or non-hexadecimal purge marker.
+	 * @return bool Whether the record was persisted.
+	 */
+	protected static function write_cache_state( $lock, $state ) {
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- Keep the locked inode stable across every state transition.
+		return rewind( $lock ) && strlen( $state ) === fwrite( $lock, $state ) && ftruncate( $lock, strlen( $state ) ) && fflush( $lock );
 	}
 
 	/**
@@ -1158,22 +1168,66 @@ class HSPSC_Page {
 	/**
 	 * Invalidates in-flight renders and removes all stored page responses.
 	 *
-	 * @return bool Whether the persistent cache generation advanced successfully.
+	 * @return bool Whether deletion and generation change both succeeded.
 	 */
 	public static function clear_cache() {
+		return self::purge_pages( 'all' );
+	}
+
+	/**
+	 * Blocks reads across requests if writing the locked state was impossible.
+	 */
+	protected static function record_lock_failure() {
+		$marker = HSPSC_PATH . '/.page-purge-failed';
+		if ( ! is_link( HSPSC_PATH ) && ! is_link( $marker ) && ! file_exists( $marker ) ) {
+			HSPSC_Utils::atomic_write( $marker, 'failed' );
+		}
+	}
+
+	/**
+	 * Keeps surviving pages unreadable until a complete purge succeeds.
+	 *
+	 * A non-hexadecimal marker blocks reads and writes even if the worker dies
+	 * during deletion. Only a full purge can repair an earlier interrupted purge.
+	 *
+	 * @param string   $scope All pages, public pages or a single URL.
+	 * @param string[] $keys Validated keys for a limited purge.
+	 * @return bool Whether all selected pages were safely invalidated.
+	 */
+	protected static function purge_pages( $scope, $keys = array() ) {
 		$lock = self::lock_cache_state();
 		if ( false === $lock ) {
 			self::$request_generation = false;
-			HSPSC_Utils::delete_dir_contents( HSPSC_PATH . '/pages' );
+			// A lock failure prevents us from recording the failure in the state file.
+			self::record_lock_failure();
 			return false;
 		}
 		try {
-			$advanced = self::advance_cache_generation( $lock );
-			if ( false === $advanced ) {
-				self::$request_generation = false;
+			$full = 'all' === $scope;
+			if ( ! $full && false === self::read_cache_generation( $lock ) ) {
+				return false;
 			}
-			HSPSC_Utils::delete_dir_contents( HSPSC_PATH . '/pages' );
-			return false !== $advanced;
+			if ( ! self::write_cache_state( $lock, str_repeat( '!', 32 ) ) ) {
+				self::$request_generation = false;
+				self::record_lock_failure();
+				return false;
+			}
+			if ( $full ) {
+				$deleted = HSPSC_Utils::delete_dir_contents( HSPSC_PATH . '/pages' );
+			} elseif ( 'public' === $scope ) {
+				$deleted = self::delete_public_entries( $keys );
+			} else {
+				$deleted = self::delete_cache_files_for_key( $keys[0] );
+			}
+			if ( ! $deleted || false === self::advance_cache_generation( $lock ) ) {
+				self::$request_generation = false;
+				return false;
+			}
+			if ( $full && file_exists( HSPSC_PATH . '/.page-purge-failed' ) ) {
+				wp_delete_file( HSPSC_PATH . '/.page-purge-failed' );
+				return ! file_exists( HSPSC_PATH . '/.page-purge-failed' );
+			}
+			return true;
 		} finally {
 			self::unlock_cache_state( $lock );
 		}
@@ -1185,7 +1239,7 @@ class HSPSC_Page {
 	 * @return bool Whether invalidation and file removal completed.
 	 */
 	public static function clear_public_cache() {
-		return self::clear_public_cache_keys( array() );
+		return self::purge_pages( 'public' );
 	}
 
 	/**
@@ -1199,96 +1253,69 @@ class HSPSC_Page {
 			return false;
 		}
 		$context = self::get_public_warming_context( $url );
-		return ! empty( $context['keys'] ) && self::clear_public_cache_keys( $context['keys'] );
+		return ! empty( $context['keys'] ) && self::purge_pages( 'public', $context['keys'] );
 	}
 
 	/**
-	 * Advances the generation before removing owned anonymous files under its lock.
+	 * Removes owned public entries while holding the generation lock.
 	 *
 	 * @param string[] $keys Resolved URL keys, or empty for all public cache entries.
 	 * @return bool Whether the coordinated purge completed.
 	 */
-	protected static function clear_public_cache_keys( $keys ) {
-		$lock = self::lock_cache_state();
-		if ( false === $lock ) {
+	protected static function delete_public_entries( $keys ) {
+		$dir = HSPSC_PATH . '/pages';
+		if ( is_link( $dir ) || ! is_dir( $dir ) || ! is_readable( $dir ) ) {
 			return false;
 		}
-		try {
-			$dir = HSPSC_PATH . '/pages';
-			if ( is_link( $dir ) || ! is_dir( $dir ) ) {
+		$files = array();
+		foreach ( $keys ? $keys : array( '' ) as $key ) {
+			$matches = glob( $dir . '/' . $key . '*.html', GLOB_NOSORT | GLOB_ERR );
+			if ( false === $matches ) {
 				return false;
 			}
-			if ( false === self::advance_cache_generation( $lock ) ) {
-				self::$request_generation = false;
-				return false;
-			}
-			$files = array();
-			foreach ( $keys ? $keys : array( '' ) as $key ) {
-				$matches = glob( $dir . '/' . $key . '*.html', GLOB_NOSORT );
-				if ( false === $matches ) {
-					return false;
-				}
-				$files = array_merge( $files, $matches );
-			}
-			$owned = array_filter(
-				$files,
-				static function ( $file ) {
-					return (bool) preg_match( '/\A[a-f0-9]{32}(?:-[a-f0-9]{32})?\.html\z/', basename( $file ) );
-				}
-			);
-			return self::delete_cache_files( $owned );
-		} finally {
-			self::unlock_cache_state( $lock );
+			$files = array_merge( $files, $matches );
 		}
+		$owned = array_filter(
+			$files,
+			static function ( $file ) {
+				return (bool) preg_match( '/\A[a-f0-9]{32}(?:-[a-f0-9]{32})?\.html\z/', basename( $file ) );
+			}
+		);
+		return self::delete_cache_files( $owned );
 	}
 
 	/**
 	 * Invalidates every Accept variant for a URL and rejects older in-flight renders.
 	 *
 	 * @param string $url Absolute URL whose cached responses should be removed.
-	 * @return bool|null Generation update result, or null when no targeted key is available.
+	 * @return bool Whether invalidation succeeded.
 	 */
 	public static function clear_cache_for_url( $url ) {
 		$key = self::get_url_cache_key( $url );
 		if ( ! $key && null === HSPSC_WPML::url_context( $url ) ) {
 			// Administrative translation jobs may not have a reliable URL context.
-			self::clear_cache();
-			return;
+			return self::clear_cache();
 		}
-		if ( $key ) {
-			$lock = self::lock_cache_state();
-			if ( false === $lock ) {
-				self::$request_generation = false;
-				self::delete_cache_files_for_key( $key );
-				return false;
-			}
-			try {
-				// Conservatively reject all in-flight renders; retain unrelated files.
-				$advanced = self::advance_cache_generation( $lock );
-				if ( false === $advanced ) {
-					self::$request_generation = false;
-				}
-				self::delete_cache_files_for_key( $key );
-				return false !== $advanced;
-			} finally {
-				self::unlock_cache_state( $lock );
-			}
-		}
+		return $key && self::purge_pages( 'url', array( $key ) );
 	}
 
 	/**
 	 * Deletes every stored Accept variant for an already validated cache key.
 	 *
 	 * @param string $key Validated URL cache key, including its language scope.
-	 * @return void
+	 * @return bool Whether all variants were removed.
 	 */
 	protected static function delete_cache_files_for_key( $key ) {
-		$files   = array_merge(
-			(array) glob( HSPSC_PATH . '/pages/' . $key . '-*.html' ),
-			(array) glob( HSPSC_PATH . '/pages/private/' . $key . '-user-*.php' )
-		);
-		$files[] = HSPSC_PATH . '/pages/' . $key . '.html';
-		self::delete_cache_files( $files );
+		$dir = HSPSC_PATH . '/pages';
+		if ( is_link( $dir ) || ! is_readable( $dir ) || is_link( $dir . '/private' ) ) {
+			return false;
+		}
+		$public  = glob( $dir . '/' . $key . '-*.html', GLOB_NOSORT | GLOB_ERR );
+		$private = is_dir( $dir . '/private' ) ? glob( $dir . '/private/' . $key . '-user-*.php', GLOB_NOSORT | GLOB_ERR ) : array();
+		if ( false === $public || false === $private ) {
+			return false;
+		}
+		return self::delete_cache_files( array_merge( $public, $private, array( $dir . '/' . $key . '.html' ) ) );
 	}
 
 	/**

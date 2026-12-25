@@ -4,7 +4,7 @@ Tags: cache, caching, performance, minify, cdn
 Requires at least: 7.1.3
 Tested up to: 7.1.3
 Requires PHP: 8.4
-Stable tag: 0.11.0
+Stable tag: 0.11.1
 License: HSP Personal Noncommercial Contribution License 1.0
 License URI: https://github.com/helmut-steiner/hsp-smart-cache/blob/main/LICENSE
 Fast page caching and asset optimization for WordPress with simple controls.
@@ -61,10 +61,16 @@ Use the **Clear All Caches** button on the settings page.
 = How do I test the cache? =
 Use the **Run Cache Tests** button on the settings page.
 
+= What does Clean Database remove? =
+Use Analyze first and create a backup manually. Clean Database permanently deletes unlocked revisions, auto-drafts and trashed posts last modified more than seven days ago. It also removes spam and trashed comments regardless of age and clears expired transients. Only Optimize Tables creates a backup automatically.
+
+= Where should database backups go? =
+Choose a private directory outside all web roots. Use the `hspsc_db_backup_dir` filter to set a separate path per site. This is required for CLI runs without a document root. Move old dumps and their matching `.sig` files together when changing paths. Neither a signature nor gzip compression hides the data. New backups require InnoDB tables. See the [backup guide](https://github.com/helmut-steiner/hsp-smart-cache/blob/main/docs/options.md#database-backups) for storage checks, multisite scope and restore limits.
+
 = How does WPML integration work? =
 When WPML is active, documented APIs isolate page output for language directories, separate domains, and query URLs such as `?lang=de`. Unknown or conflicting language contexts bypass caching and frontend transformations. Language-only WPML pages remain cacheable. Translated WooCommerce/FluentCart private pages stay excluded. WCML currency cookies or its registered multicurrency API bypass page caching and frontend transformations, including first visits before cookies exist, when geolocation may personalize prices. WPML scripts keep their source URLs, localization data, and loading behavior; visitor-language redirect opt-outs remain under WPML's control. Translation, string removal, source-language/source-string edits, and language-setting changes invalidate cached pages. Ordinary frontend string registration leaves cached pages intact.
 
-Public cache rebuilds preserve XML-escaped language query arguments and fetch only exact configured home, site, or currently API-resolvable WPML language origins, without following redirects. Rebuilds may skip other language domains when WPML's full active-language map is unavailable. Page-cache namespace 4 and render-cache schema 6 purge older page and asset cache files when the schema changes.
+Public cache rebuilds preserve XML-escaped language query arguments and fetch only exact configured home, site, or currently API-resolvable WPML language origins, without following redirects. Rebuilds may skip other language domains when WPML's full active-language map is unavailable. Page-cache namespace 4 and render-cache schema 7 purge older page and asset cache files when the schema changes.
 
 Normal PHPUnit and CI coverage uses API fixtures without requiring WPML/WCML, Independent Analytics, Slim SEO, or WebP Express plugins, private ZIP files, or license keys. Optional live integration checks run separately on a local development installation, with tested versions and configurations reported separately. These checks do not establish WPML certification.
 
@@ -79,6 +85,15 @@ Source review covered supplied Independent Analytics Pro 2.14.10 and Slim SEO Pr
 When headers can still be sent, X-HSPSC-Cache reports HIT, MISS, or BYPASS. X-HSPSC-Cache-Reason uses fixed codes: private-request, response-headers, request-key, buffer-conflict, late-private-response, or write-failed. These headers reveal no cookie values, signing secrets, or filesystem paths. The option reference explains each code. Absence of a header alone does not identify the source of a slow request.
 
 == Changelog ==
+
+= 0.11.1 =
+
+* Bypass caching on comment moderation links and refresh cached pages when comment visibility or site display settings change.
+* Block page cache reads and writes after an incomplete purge until a full purge succeeds. Remove legacy rebuild reports and keep excluded query parameters out of new reports.
+* Start a fresh object cache when reinstalling the drop-in, restrict multisite management to network administrators on the primary site, and preserve third-party object caches during purges.
+* Require private storage and a consistent InnoDB snapshot for new database backups. Keep row values out of restore errors and protect recent or actively edited content during cleanup.
+* Preserve image paths in stylesheets using image-set() and leave unrelated Apache directives intact when updating cache rules.
+* Check the GitHub release ZIP, plugin folder and version before installing an update.
 
 = 0.11.0 =
 

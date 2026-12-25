@@ -1,5 +1,14 @@
 ﻿# Changelog
 
+## 0.11.1
+
+- Bypass caching on comment moderation links and refresh cached pages when comment visibility or site display settings change.
+- Block page cache reads and writes after an incomplete purge until a full purge succeeds. Remove legacy rebuild reports and keep excluded query parameters out of new reports.
+- Start a fresh object cache when reinstalling the drop-in, restrict multisite management to network administrators on the primary site, and preserve third-party object caches during purges.
+- Require private storage and a consistent InnoDB snapshot for new database backups. Keep row values out of restore errors and protect recent or actively edited content during cleanup.
+- Preserve image paths in stylesheets using image-set() and leave unrelated Apache directives intact when updating cache rules.
+- Check the GitHub release ZIP, plugin folder and version before installing an update.
+
 ## 0.11.0
 
 - Organize the admin screen into Cache, Optimization, Maintenance, and Advanced tabs, keeping rebuild controls beside results and preserving unsaved settings across tabs.

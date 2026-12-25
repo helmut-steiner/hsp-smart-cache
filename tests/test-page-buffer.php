@@ -88,7 +88,6 @@ class HSPSC_Page_Buffer_Test extends WP_UnitTestCase {
 		wp_set_current_user( self::factory()->user->create() );
 		$_COOKIE[ LOGGED_IN_COOKIE ] = 'logged-in-session';
 		$method = new ReflectionMethod( 'HSPSC_Page', 'get_cache_file_path' );
-		$method->setAccessible( true );
 		$file = $method->invoke( null );
 		try {
 			HSPSC_Page::capture_request_generation();

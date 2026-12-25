@@ -230,13 +230,34 @@ class HSPSC_Static_Assets {
 			}
 		}
 
-		$pattern  = '/\n?' . preg_quote( self::HTACCESS_BEGIN, '/' ) . '.*?' . preg_quote( self::HTACCESS_END, '/' ) . '\n?/s';
-		$contents = preg_replace( $pattern, '', $contents );
+		$updated = self::replace_htaccess_block( $contents, $rules );
+		if ( $updated !== $contents ) {
+			$fs->put_contents( $htaccess, $updated );
+		}
+	}
 
-		if ( ! empty( $rules ) ) {
-			$contents = rtrim( $contents ) . "\n\n" . $rules;
+	/**
+	 * Replaces one complete marker pair in place without touching adjacent lines.
+	 *
+	 * @param string $contents Original file bytes.
+	 * @param string $rules Generated rules with LF endings, or empty to remove.
+	 * @return string Updated bytes, or the original file if markers are ambiguous.
+	 */
+	public static function replace_htaccess_block( $contents, $rules ) {
+		$pattern = '/^(' . preg_quote( self::HTACCESS_BEGIN, '/' ) . '|' . preg_quote( self::HTACCESS_END, '/' ) . ')(\r?\n|\z)/m';
+		$count   = preg_match_all( $pattern, $contents, $markers, PREG_SET_ORDER | PREG_OFFSET_CAPTURE );
+		if ( 0 === $count && '' !== $rules ) {
+			$eol       = str_contains( $contents, "\r\n" ) ? "\r\n" : "\n";
+			$separator = '' === $contents || str_ends_with( $contents, "\n" ) ? '' : $eol;
+			return $contents . $separator . str_replace( "\n", $eol, $rules );
+		}
+		if ( 2 !== $count || self::HTACCESS_BEGIN !== $markers[0][1][0] || self::HTACCESS_END !== $markers[1][1][0] ) {
+			return $contents;
 		}
 
-		$fs->put_contents( $htaccess, $contents );
+		$start = $markers[0][0][1];
+		$end   = $markers[1][0][1] + strlen( $markers[1][0][0] );
+		$block = '' === $rules ? '' : str_replace( "\n", $markers[0][2][0], rtrim( $rules, "\n" ) ) . $markers[1][2][0];
+		return substr_replace( $contents, $block, $start, $end - $start );
 	}
 }

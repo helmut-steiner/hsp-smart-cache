@@ -50,6 +50,10 @@ The admin screen has four tabs:
 
 Version 0.9.0 clears existing page/asset caches and refreshes Apache rules only when automatic writes are already enabled. If rules were installed manually, replace the old HSP block with the new settings-screen snippet. Apache 2.4 with `mod_headers` is required; nginx and CDN policies are configured separately. Previously cached long-lived URLs cannot be remotely evicted by changing these rules: use a new asset URL/version for an immediate update of an already-cached file.
 
+Moderation links carrying `unapproved` or `moderation-hash` bypass the page cache even without cookies. Comment approval, withdrawal, deletion, spam and trash transitions invalidate public output. Changing the front page, posts page, site title, tagline, permalink structure or number of posts per page also invalidates rendered output.
+
+A failed page purge blocks cached hits and writes across requests. Resolve the cause and run **Clear All Caches**. A public rebuild or individual URL purge cannot repair partial deletion. Schema 7 removes older rebuild reports during upgrade. It discards excluded query parameters before a sitemap entry is saved. Restart any interrupted rebuild from the settings page.
+
 Publishing native posts/pages clears page output, including archives. Native shared templates, template parts, synced blocks, navigation, global styles, and custom CSS clear consuming pages and generated assets. Optional Bricks observers cover content/settings metadata and shared templates, including inline CSS; save ordering was reviewed against Bricks 2.4.4. Page writes and purges share a short filesystem lock and persistent generation outside the pages directory. Requests that began loading content before a purge cannot repopulate the cache afterward. Targeted purges retain unrelated existing files but conservatively reject all currently rendering responses.
 
 Local HTTP checks for 0.9.0 used WordPress 7.1.4, PHP 8.4.27, Bricks 2.4.5, and nginx 1.26.1. Native post/page publishing and authenticated Bricks saves in inline/external CSS modes returned updated HTML for old ETags and 304 responses for current ETags. Metadata-only saves of isolated draft header templates invalidated cached pages. Changing a CSS query version with the source timestamp held constant produced a new generated URL serving the updated bytes. Temporary content, login sessions, and asset fixtures were removed, and Bricks settings were restored. These are HTTP/API integration checks, not browser-UI, booking-flow, or general Bricks certification tests. The local nginx configuration already revalidated original static assets; the generated Apache policy was checked separately against a real Apache server.
@@ -101,14 +105,14 @@ Discovery safeguards are explicit: 10,000 pages, 200 sitemap documents, depth 5,
 | Option key | Default | Type | Description |
 | --- | --- | --- | --- |
 | `minify_html` | `true` | Boolean | Reduces safe markup whitespace/comments while preserving inline scripts/styles, templates, and preformatted text. |
-| `minify_css` | `true` | Boolean | Creates cached CSS only when safe. Files with relative URL/import dependencies retain their original URLs. |
+| `minify_css` | `true` | Boolean | Creates cached CSS only when safe. Files containing URL references, imports or image-set() declarations retain their original URLs. |
 | `minify_js` | `true` | Boolean | Conservatively caches eligible classic JavaScript without rewriting its syntax. Modules, importing scripts, commerce/payment handles, WPML/WCML language scripts, and explicit opt-outs retain their original URLs. |
 
 ## Object Cache
 
 | Option key | Default | Type | Description |
 | --- | --- | --- | --- |
-| `object_cache` | `false` | Boolean | Installs and uses the file-based persistent object cache drop-in from `dropins/object-cache.php`. Disabling removes the drop-in installed by this plugin. |
+| `object_cache` | `false` | Boolean | Installs and uses the file-based persistent object cache drop-in from `dropins/object-cache.php`. Disabling removes the drop-in installed by this plugin. Reinstallation starts a new cache generation. On multisite, a network administrator manages the shared drop-in on the main site of the primary network. After upgrading on multisite, save those settings to refresh the drop-in. HSP cache purges leave third-party persistent object caches alone. |
 | `object_cache_default_ttl` | `604800` | Seconds, minimum `0` | Default expiration for writes without an explicit TTL; `0` permits unlimited lifetime subject to the maximum. |
 | `object_cache_max_ttl` | `2592000` | Seconds, minimum `0` | Caps longer write expirations and bounds legacy unlimited entries; `0` disables the cap. |
 
@@ -176,7 +180,7 @@ WPML integration is optional and requires no additional plugin setting. Document
 
 Configured WooCommerce and FluentCart private pages also exclude their WPML page translations through `wpml_object_id`. WCML currency cookies or a registered `wcml_price_currency` multicurrency API bypass page caching and frontend transformations, even without cookies: geolocation can personalize the first visitor's prices. When WCML is present but its currency API is unavailable, an unresolved multicurrency setting also bypasses caching. Language-only WPML pages remain cacheable. WPML/WCML script handles retain their original source URLs, language query arguments, localization data, and loading behavior. HSP Smart Cache does not enable visitor-language redirects or override WPML's redirect enqueue opt-out.
 
-Translation events, string removal, source-language changes, source-string edits, and WPML language-setting changes invalidate cached pages. Ordinary frontend string registration leaves cached pages intact. Page-cache namespace 4 and render-cache schema 6 purge older page and asset cache files when the schema changes. Persistent object-cache keys retain WordPress semantics rather than receiving a global language suffix.
+Translation events, string removal, source-language changes, source-string edits, and WPML language-setting changes invalidate cached pages. Ordinary frontend string registration leaves cached pages intact. Page-cache namespace 4 and render-cache schema 7 purge older page and asset cache files when the schema changes. Persistent object-cache keys retain WordPress semantics rather than receiving a global language suffix.
 
 Normal PHPUnit and CI coverage uses API fixtures without requiring WPML/WCML plugins, private ZIP files, or license keys. Optional live integration checks run separately on a local development installation; report their tested versions, configurations, and results independently. These checks do not establish WPML certification.
 
@@ -213,14 +217,45 @@ These controls are not stored options, but they appear on the settings screen an
 | Apply Bricks Preset | Disables HSP emoji/embed cleanup, image/iframe lazy loading, and script defer/async. The confirmation lists the corresponding Bricks Performance settings: leave `Disable lazy loading` unchecked, and enable `Disable emojis` / `Disable embed` if those features are not needed. |
 | Restore Defaults | Resets `hspsc_settings` to plugin defaults. |
 | Analyze | Reports database cleanup candidates and table optimization information. |
-| Clean Database | Deletes revisions, auto-drafts, trashed posts, spam/trashed comments, related metadata, relationships, and expired transients. |
+| Clean Database | Permanently deletes eligible revisions, auto-drafts and trashed posts older than seven days, spam and trashed comments, and expired transients. Make a backup manually first. |
 | Create Backup | Creates a timestamped `.sql` or `.sql.gz` backup with a `.sig` integrity sidecar in the site-specific backup directory, separate from disposable caches. |
 | Optimize Tables | Creates a backup first, then runs table optimization on WordPress-prefixed tables. |
 | Restore Backup | Requires capability/nonce checks, a regular file in the current site's backup directory, a valid signature, and complete SQL preflight before executing any statement. |
 | Delete Backup | Deletes a listed SQL backup after nonce and capability checks. |
 
-Backups default to `<parent-of-ABSPATH>/hspsc-db-backups/<site-scope>/` when writable, otherwise `WP_CONTENT_DIR/hspsc-db-backups/<site-scope>/`; `hspsc_db_backup_dir` can override this location. Backups survive cache purges and uninstall. Keep the `.sig` file with its matching backup: changing its filename, site scope, contents, or WordPress auth signing keys invalidates restore verification. Older unsigned backups are rejected by the built-in restore; create a new signed backup before using it. Runtime SQL errors can still leave a partial restore because database DDL is not transactional.
+### Database cleanup
 
-Backup creation aborts and removes incomplete output on database-read or file-write failures; optimization will not proceed with such a backup. If restore fails after changing a table, caches are invalidated to reflect the partial database state.
+Run **Analyze** to review the current candidate counts. Use **Create Backup** and verify that it succeeded before choosing **Clean Database**. Cleanup has no automatic backup or undo.
 
-On multisite, backup storage and signatures include the network and blog IDs. Per-site maintenance excludes network/global tables and other blogs' tables. Legacy multisite backups from the old ambiguous shared scope are not automatically adopted; existing signed single-site backups remain compatible. Uninstall refuses directory links or resolved paths outside the disposable cache tree.
+- Revisions, auto-drafts and trashed posts qualify only after seven days without changes. Cleanup rechecks candidates before deletion, respects active editor locks including a revision's parent lock, and skips parents with recent revisions. It excludes media attachments.
+- Spam and trashed comments qualify regardless of age. WordPress handles post and comment deletion, including associated metadata, hooks and cache invalidation.
+- Expired transient values and their timeout records are removed together. A key containing `_timeout` keeps its full name. For example, expiry of `sync_timeout` leaves `sync` alone.
+
+### Database backups
+
+**Choose a private location.** The default lookup path is `<parent-of-ABSPATH>/hspsc-db-backups/<site-scope>/` when the parent is writable. Otherwise the plugin looks in `WP_CONTENT_DIR/hspsc-db-backups/<site-scope>/` so existing backups remain manageable. New dumps cannot be created under `ABSPATH`, `WP_CONTENT_DIR` or the server's reported document root. This restriction also applies when WordPress is installed in a subdirectory. A failed backup prevents **Optimize Tables** from starting.
+
+Set the `hspsc_db_backup_dir` filter in a site or must-use plugin to select a dedicated private directory. Replace the sample path with one writable by the PHP process and accessible only to trusted operators. Preserving the last component of the default path keeps each site's backups separate.
+
+```php
+add_filter(
+	'hspsc_db_backup_dir',
+	static function ( $default ) {
+		return '/srv/private/wordpress-backups/' . basename( $default );
+	}
+);
+```
+
+Use the same filter for web and CLI requests. When `DOCUMENT_ROOT` is missing, for example under WP-CLI, the filter must return a path different from the default. The plugin checks resolved paths and verifies its protection files before writing. A directory symlink, conflicting protection files or missing permissions can stop the backup. Check that no additional virtual host or web server alias serves the location. Nginx ignores Apache and IIS protection files. SQL and compressed SQL dumps contain readable database values.
+
+**Check existing backups.** Changing the path does not move old files. Inspect the old default and any previous custom locations. Restrict web access immediately if needed. Move each dump and its matching `.sig` file together, preserve their names and bytes, and verify the copies before removing the old files. The plugin lists only the configured directory. Cache purges and uninstall leave backups in these dedicated locations intact. Manage retention separately.
+
+**Check table support.** The exporter reads InnoDB tables in one read-only, repeatable-read snapshot. It orders batches by the full primary key. Tables without a primary key must fit in one read of up to 500 rows. Unsupported engines, generated or invisible columns, unsupported SQL, a lost connection, and read or write failures stop the export. The exporter checks generated SQL before signing the dump, including rows with large text values. Use a separate database backup tool if the schema is unsupported.
+
+**Multisite.** The site scope includes the network and blog IDs. Per-site backups exclude WordPress global tables and other blogs' tables. For a full network backup, include shared data separately. Select the intended site when using WP-CLI. Backups from the old ambiguous shared multisite scope are not automatically adopted.
+
+**Restore carefully.** Keep an independent backup before restoring. The built-in restore verifies the filename, site scope, file contents and signature using the site's WordPress authentication keys, then checks every SQL statement before changing tables. Changing the site path, host or signing keys can invalidate verification. Older unsigned backups cannot be restored through this interface. A valid signature confirms integrity but cannot recover rows missing from an older dump.
+
+Restore replaces tables. A database error after execution begins can leave a partial restore because schema changes are not transactional. The plugin invalidates caches after a successful restore or a failure that already changed tables. Diagnostics identify failed or skipped statements by number, operation and table where available, without including SQL row values.
+
+Uninstall refuses directory links or resolved paths outside the disposable cache tree.

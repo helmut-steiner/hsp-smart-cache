@@ -22,6 +22,11 @@ class HSPSC_Object {
 	 * @return void
 	 */
 	public static function init() {
+		if ( is_multisite() ) {
+			// A subsite's local options must never install or remove the shared drop-in during bootstrap.
+			add_filter( 'pre_update_option_' . HSPSC_Settings::OPTION_KEY, array( __CLASS__, 'protect_network_setting' ), 10, 2 );
+			return;
+		}
 		// Refresh an owned installed template after a plugin update, including security fixes.
 		if ( ! HSPSC_Settings::get( 'object_cache' ) && (int) get_option( self::SECURITY_REVISION_OPTION, 0 ) >= self::SECURITY_REVISION ) {
 			$target = WP_CONTENT_DIR . '/object-cache.php';
@@ -30,6 +35,29 @@ class HSPSC_Object {
 			}
 		}
 		self::sync_dropin();
+	}
+
+	/**
+	 * Limits installation-wide drop-in changes to one network administrator context.
+	 *
+	 * @return bool Whether this site and user can change the shared drop-in.
+	 */
+	public static function can_manage_dropin() {
+		return ! is_multisite() || ( is_main_network() && is_main_site() && current_user_can( 'manage_network_options' ) );
+	}
+
+	/**
+	 * Preserves the network administrator's choice when a site administrator saves other settings.
+	 *
+	 * @param array       $settings Incoming settings.
+	 * @param array|false $previous Stored settings, or false before the initial save.
+	 * @return array Settings with unauthorized drop-in changes discarded.
+	 */
+	public static function protect_network_setting( $settings, $previous ) {
+		if ( ! self::can_manage_dropin() && is_array( $settings ) ) {
+			$settings['object_cache'] = ! empty( $previous['object_cache'] );
+		}
+		return $settings;
 	}
 
 	/**
@@ -51,6 +79,9 @@ class HSPSC_Object {
 	 * @return bool Whether the template is installed or already current.
 	 */
 	public static function install_dropin() {
+		if ( ! self::can_manage_dropin() ) {
+			return false;
+		}
 		$source = trailingslashit( dirname( __DIR__ ) ) . 'dropins/object-cache.php';
 		$target = WP_CONTENT_DIR . '/object-cache.php';
 		if ( is_link( $target ) || ( file_exists( $target ) && ! self::is_own_dropin( $target ) ) ) {
@@ -59,10 +90,18 @@ class HSPSC_Object {
 		if ( ! is_readable( $source ) ) {
 			return false;
 		}
-		if ( file_exists( $target ) && hash_file( 'sha256', $source ) === hash_file( 'sha256', $target ) ) {
+		// Keep the marker outside /object so even an older drop-in's flush preserves it.
+		$generation = HSPSC_PATH . '/.object-cache-generation';
+		if ( is_link( HSPSC_PATH ) || is_link( $generation ) ) {
+			return false;
+		}
+		if ( is_file( $generation ) && file_exists( $target ) && hash_file( 'sha256', $source ) === hash_file( 'sha256', $target ) ) {
 			return true;
 		}
-		self::secure_legacy_cache();
+		// Rotate before publishing the drop-in. Requests already running retain their old namespace.
+		if ( ! self::secure_legacy_cache() || ! HSPSC_Utils::atomic_write( $generation, str_replace( '-', '', wp_generate_uuid4() ) ) ) {
+			return false;
+		}
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Reads the bundled local PHP template as exact bytes for an atomic copy; this is not an HTTP request.
 		$installed = HSPSC_Utils::atomic_write( $target, file_get_contents( $source ) );
 		if ( $installed ) {
@@ -78,6 +117,9 @@ class HSPSC_Object {
 	 * @return bool Whether an owned drop-in was removed.
 	 */
 	public static function remove_dropin() {
+		if ( ! self::can_manage_dropin() ) {
+			return false;
+		}
 		$target = WP_CONTENT_DIR . '/object-cache.php';
 		if ( is_dir( WP_CONTENT_DIR . '/cache/hspsc/object' ) ) {
 			self::secure_legacy_cache();
@@ -94,20 +136,24 @@ class HSPSC_Object {
 	/**
 	 * Flushes object entries while preserving storage protections and stable locks.
 	 *
-	 * @return void
+	 * @return bool Whether the applicable cache was cleared safely.
 	 */
 	public static function flush_cache() {
-		if ( function_exists( 'wp_cache_flush' ) ) {
-			wp_cache_flush();
+		global $wp_object_cache;
+		if ( ! self::can_manage_dropin() ) {
+			return true;
 		}
-		// The standalone implementation preserves its deny rules and stable lock files.
-		if ( class_exists( 'HSPSC_File_Object_Cache', false ) && method_exists( 'HSPSC_File_Object_Cache', 'replace' ) ) {
-			$cache = new HSPSC_File_Object_Cache();
-			$cache->flush();
+		// Never dispatch a global flush to another provider or a shared external cache.
+		if ( $wp_object_cache instanceof HSPSC_File_Object_Cache ) {
+			$complete = $wp_object_cache->flush();
 		} else {
-			self::clear_cache_files( HSPSC_PATH . '/object', false );
+			// WordPress core keeps a request-local cache, including after database restores.
+			if ( ! wp_using_ext_object_cache() && is_object( $wp_object_cache ) && WP_Object_Cache::class === get_class( $wp_object_cache ) ) {
+				$wp_object_cache->flush();
+			}
+			$complete = self::clear_cache_files( HSPSC_PATH . '/object', false );
 		}
-		self::secure_legacy_cache( false );
+		return self::secure_legacy_cache( false ) && $complete;
 	}
 
 	/**

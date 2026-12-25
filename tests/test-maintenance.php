@@ -18,10 +18,23 @@ class HSPSC_Maintenance_WPDB_Mock {
     public $inserted = array();
     public $counts = array();
     public $query_fail_patterns = array();
+    public $engine = 'InnoDB';
+    public $primary_key = true;
+    public $connection_ids = array( '17', '17' );
+    public $after_first_batch;
+    private $snapshot;
 
     public function query( $sql ) {
         $this->queries[] = $sql;
-        return $this->query_fails( $sql ) ? false : 1;
+        if ( $this->query_fails( $sql ) ) {
+            return false;
+        }
+        if ( 'START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY' === $sql ) {
+            $this->snapshot = $this->table_rows;
+        } elseif ( 'ROLLBACK' === $sql ) {
+            $this->snapshot = null;
+        }
+        return 1;
     }
 
     private function query_fails( $sql ) {
@@ -49,6 +62,10 @@ class HSPSC_Maintenance_WPDB_Mock {
     }
 
     public function prepare( $query, ...$args ) {
+        // wpdb supports a single array of placeholder values as well as variadic values.
+        if ( 1 === count( $args ) && is_array( $args[0] ) ) {
+            $args = $args[0];
+        }
         $parts = explode( '%', $query );
         $built = array_shift( $parts );
 
@@ -85,18 +102,12 @@ class HSPSC_Maintenance_WPDB_Mock {
 
     public function get_var( $sql ) {
         $this->queries[] = $sql;
-        if ( stripos( $sql, "post_type = 'revision'" ) !== false ) {
-            return isset( $this->counts['revisions'] ) ? $this->counts['revisions'] : 0;
+        if ( 'SELECT CONNECTION_ID()' === $sql ) {
+            return array_shift( $this->connection_ids ) ?? '17';
         }
-
-        if ( stripos( $sql, "post_status = 'auto-draft'" ) !== false ) {
-            return isset( $this->counts['auto_drafts'] ) ? $this->counts['auto_drafts'] : 0;
+        if ( str_starts_with( $sql, 'SELECT ENGINE FROM information_schema.TABLES' ) ) {
+            return $this->engine;
         }
-
-        if ( stripos( $sql, "post_status = 'trash'" ) !== false ) {
-            return isset( $this->counts['trashed_posts'] ) ? $this->counts['trashed_posts'] : 0;
-        }
-
         if ( stripos( $sql, "comment_approved IN ('spam','trash')" ) !== false ) {
             return isset( $this->counts['spam_trash_comments'] ) ? $this->counts['spam_trash_comments'] : 0;
         }
@@ -125,13 +136,27 @@ class HSPSC_Maintenance_WPDB_Mock {
         if ( $this->query_fails( $sql ) ) {
             return array();
         }
+        if ( str_contains( $sql, 'GROUP BY cleanup_type' ) ) {
+            $rows = array();
+            foreach ( array( 'revisions', 'auto_drafts', 'trashed_posts' ) as $type ) {
+                $rows[] = array( 'cleanup_type' => $type, 'total' => $this->counts[ $type ] ?? 0 );
+            }
+            return $rows;
+        }
         if ( stripos( $sql, 'SHOW TABLE STATUS' ) !== false ) {
             return $this->status_rows;
         }
 
-        if ( preg_match( '/SELECT\s+\*\s+FROM\s+`([^`]+)`(?:\s+LIMIT\s+(\d+)\s*,\s*(\d+))?/i', $sql, $matches ) ) {
+        if ( str_starts_with( $sql, 'SHOW COLUMNS FROM' ) ) {
+            return array( array( 'Key' => $this->primary_key ? 'PRI' : '', 'Field' => 'ID', 'Extra' => '' ) );
+        }
+        if ( preg_match( '/SELECT\s+\*\s+FROM\s+`([^`]+)`(?: ORDER BY `ID`)?\s+LIMIT\s+(\d+)\s*,\s*(\d+)/i', $sql, $matches ) ) {
             $table = $matches[1];
-            $rows = isset( $this->table_rows[ $table ] ) ? $this->table_rows[ $table ] : array();
+            $data = $this->snapshot ?? $this->table_rows;
+            $rows = $data[ $table ] ?? array();
+            if ( '0' === $matches[2] && $this->after_first_batch ) {
+                ( $this->after_first_batch )( $this );
+            }
             if ( isset( $matches[2], $matches[3] ) ) {
                 return array_slice( $rows, intval( $matches[2] ), intval( $matches[3] ) );
             }
@@ -203,13 +228,24 @@ class HSPSC_Maintenance_Test extends WP_UnitTestCase {
         parent::set_up();
         global $wpdb;
         $this->wpdb_original = $wpdb;
-        $this->backup_dir = $this->get_backup_dir();
+        $this->backup_dir = trailingslashit( sys_get_temp_dir() ) . 'hspsc-export-' . wp_generate_uuid4();
+        add_filter( 'hspsc_db_backup_dir', array( $this, 'private_test_backup_dir' ) );
 
         $this->delete_dir_recursively( $this->backup_dir );
         $this->delete_dir_recursively( HSPSC_PATH . '/db-backups' );
+
+        // Prime site URL and timezone options through WordPress before substituting the table mock.
+        wp_load_alloptions();
+        wp_salt( 'auth' );
+        __( 'Settings', 'hsp-smart-cache' );
+    }
+
+    public function private_test_backup_dir() {
+        return $this->backup_dir;
     }
 
     public function tear_down(): void {
+        remove_filter( 'hspsc_db_backup_dir', array( $this, 'private_test_backup_dir' ) );
         global $wpdb;
         $wpdb = $this->wpdb_original;
 
@@ -227,10 +263,62 @@ class HSPSC_Maintenance_Test extends WP_UnitTestCase {
 
         $this->assertIsArray( $result );
         $this->assertTrue( $result['ok'] );
-        $this->assertGreaterThanOrEqual( 11, count( $wpdb->queries ) );
         $this->assertStringContainsString( 'wp_postmeta', implode( "\n", $wpdb->queries ) );
-        $this->assertStringContainsString( 'wp_term_relationships', implode( "\n", $wpdb->queries ) );
+        $this->assertStringContainsString( "m.meta_key = '_edit_lock'", implode( "\n", $wpdb->queries ) );
+        $this->assertStringContainsString( 'DELETE t, o FROM wp_options', implode( "\n", $wpdb->queries ) );
+        $this->assertStringNotContainsString( 'DELETE FROM wp_posts', implode( "\n", $wpdb->queries ) );
         $this->assertStringContainsString( "option_name LIKE '\\\\_site\\\\_transient\\\\_timeout\\\\_%'", implode( "\n", $wpdb->queries ) );
+    }
+
+    public function test_cleanup_respects_fresh_posts_revisions_and_active_locks() {
+        global $wpdb;
+        $stale = self::factory()->post->create( array( 'post_status' => 'auto-draft' ) );
+        $fresh = self::factory()->post->create( array( 'post_status' => 'auto-draft' ) );
+        $locked = self::factory()->post->create( array( 'post_status' => 'auto-draft' ) );
+        $parent = self::factory()->post->create();
+        $revision = _wp_put_post_revision( $parent );
+        $recent = _wp_put_post_revision( $parent );
+        $this->assertIsInt( $revision );
+        $this->assertIsInt( $recent );
+        foreach ( array( $stale, $locked, $revision ) as $id ) {
+            $wpdb->update( $wpdb->posts, array( 'post_modified' => '2020-01-01 10:00:00' ), array( 'ID' => $id ) );
+            clean_post_cache( $id );
+        }
+        foreach ( array( $locked, $parent ) as $id ) {
+            update_post_meta( $id, '_edit_lock', time() . ':1' );
+        }
+        update_post_meta( $stale, 'sample', 'cached' );
+        $this->assertSame( 'cached', get_post_meta( $stale, 'sample', true ) );
+        $this->assertSame( 1, HSPSC_Maintenance::analyze_cleanup_candidates()['auto_drafts'] );
+        $result = HSPSC_Maintenance::run_db_cleanup();
+        $this->assertTrue( $result['ok'] );
+        $this->assertNull( get_post( $stale ) );
+        $this->assertSame( '', get_post_meta( $stale, 'sample', true ) );
+        foreach ( array( $fresh, $locked, $revision, $recent ) as $id ) {
+            $this->assertNotNull( get_post( $id ) );
+        }
+        delete_post_meta( $parent, '_edit_lock' );
+        $this->assertTrue( HSPSC_Maintenance::run_db_cleanup()['ok'] );
+        $this->assertNull( get_post( $revision ) );
+        $this->assertNotNull( get_post( $recent ) );
+    }
+
+    public function test_cleanup_removes_only_the_expired_timeout_pair() {
+        global $wpdb;
+        foreach ( array( '_transient_', '_site_transient_' ) as $prefix ) {
+            foreach ( array( 'sync' => time() + 3600, 'sync_timeout' => time() - 3600 ) as $key => $expires ) {
+                update_option( $prefix . $key, 'value', false );
+                update_option( $prefix . 'timeout_' . $key, $expires, false );
+            }
+        }
+        $result = HSPSC_Maintenance::run_db_cleanup();
+        $this->assertTrue( $result['ok'] );
+        foreach ( array( '_transient_', '_site_transient_' ) as $prefix ) {
+            foreach ( array( 'sync', 'timeout_sync', 'sync_timeout', 'timeout_sync_timeout' ) as $key ) {
+                $found = $wpdb->get_var( $wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE option_name = %s", $prefix . $key ) );
+                $this->assertSame( ! str_ends_with( $key, 'sync_timeout' ), null !== $found, $prefix . $key );
+            }
+        }
     }
 
     public function test_optimize_tables_returns_true_and_runs_optimize_per_table() {
@@ -453,6 +541,93 @@ class HSPSC_Maintenance_Test extends WP_UnitTestCase {
         $this->assertStringContainsString( "Semi; colon and \\'quote\\'", $contents );
     }
 
+    public function test_large_literals_and_escaped_values_pass_generated_and_restore_validation() {
+        global $wpdb;
+        $wpdb = new HSPSC_Maintenance_WPDB_Mock();
+        $wpdb->tables = array( 'wp_posts' );
+        $value = str_repeat( "A normal post with 'quotes'; and \\ characters\n", 7000 );
+        $wpdb->table_rows['wp_posts'] = array( array( 'ID' => 1, 'post_content' => $value ) );
+        $wpdb->create_sql['wp_posts'] = 'CREATE TABLE `wp_posts` (`ID` int, `post_content` longtext)';
+        $backup = HSPSC_Maintenance::create_backup();
+        $this->assertTrue( $backup['ok'] );
+        $result = HSPSC_Maintenance::restore_backup( $backup['file'] );
+        $this->assertTrue( $result['ok'] );
+        $this->assertContains( "INSERT INTO `wp_posts` (`ID`, `post_content`) VALUES ('1', '" . addslashes( $value ) . "');", $wpdb->queries );
+    }
+
+    public function test_snapshot_preserves_rows_across_concurrent_deletion_between_batches() {
+        global $wpdb;
+        $wpdb = new HSPSC_Maintenance_WPDB_Mock();
+        $wpdb->tables = array( 'wp_posts' );
+        foreach ( range( 1, 501 ) as $id ) {
+            $wpdb->table_rows['wp_posts'][] = array( 'ID' => $id );
+        }
+        $wpdb->after_first_batch = static function ( $db ) {
+            array_shift( $db->table_rows['wp_posts'] );
+        };
+        $backup = HSPSC_Maintenance::create_backup();
+        $this->assertTrue( $backup['ok'] );
+        $this->assertCount( 500, $wpdb->table_rows['wp_posts'] );
+        $this->assertSame( 501, $backup['rows'] );
+        $this->assertContains( 'SELECT * FROM `wp_posts` ORDER BY `ID` LIMIT 500, 500', $wpdb->queries );
+        $this->assertContains( 'ROLLBACK', $wpdb->queries );
+        $this->assertStringContainsString( "VALUES ('501');", $this->read_backup_contents( $backup['path'] ) );
+    }
+
+    public function test_unsupported_engine_and_connection_changes_abort_the_backup() {
+        global $wpdb;
+        $wpdb = new HSPSC_Maintenance_WPDB_Mock();
+        $wpdb->engine = 'MyISAM';
+        $this->assertSame( 'unsupported_engine', HSPSC_Maintenance::create_backup()['error'] );
+        $this->assertContains( 'ROLLBACK', $wpdb->queries );
+        $wpdb->engine = 'InnoDB';
+        $wpdb->connection_ids = array( '12', '13' );
+        $this->assertSame( 'snapshot_lost', HSPSC_Maintenance::create_backup()['error'] );
+        $wpdb->primary_key = false;
+        $wpdb->table_rows['wp_posts'] = array_fill( 0, 501, array( 'ID' => 1 ) );
+        $this->assertSame( 'missing_primary_key', HSPSC_Maintenance::create_backup()['error'] );
+        $this->assertSame( array(), glob( $this->backup_dir . '/*.sql*' ) );
+    }
+
+    public function test_no_dump_is_created_in_public_or_incompletely_protected_directory() {
+        global $wpdb;
+        $wpdb = new HSPSC_Maintenance_WPDB_Mock();
+        $previous_root = $_SERVER['DOCUMENT_ROOT'] ?? null;
+        wp_mkdir_p( $this->backup_dir );
+        try {
+            $_SERVER['DOCUMENT_ROOT'] = dirname( $this->backup_dir );
+            $this->assertSame( 'unsafe_backup_dir', HSPSC_Maintenance::create_backup()['error'] );
+        } finally {
+            if ( null === $previous_root ) {
+                unset( $_SERVER['DOCUMENT_ROOT'] );
+            } else {
+                $_SERVER['DOCUMENT_ROOT'] = $previous_root;
+            }
+        }
+        file_put_contents( $this->backup_dir . '/.htaccess', 'custom rules' );
+        $this->assertSame( 'unsafe_backup_dir', HSPSC_Maintenance::create_backup()['error'] );
+        $this->assertSame( 'custom rules', file_get_contents( $this->backup_dir . '/.htaccess' ) );
+        $this->assertSame( array(), glob( $this->backup_dir . '/*.sql*' ) );
+    }
+
+    public function test_restore_diagnostics_never_include_row_contents() {
+        global $wpdb;
+        $wpdb = new HSPSC_Maintenance_WPDB_Mock();
+        $wpdb->query_fail_patterns = array( 'INSERT INTO' );
+        $file = 'hsp-db-backup-2026-04-25_10-20-32.sql';
+        wp_mkdir_p( $this->backup_dir );
+        foreach ( array( 'query_failed' => '', 'unsafe_statement' => ', 2' ) as $error => $tail ) {
+            $sql = "INSERT INTO `wp_users` (`user_email`) VALUES ('contact@example.test'{$tail});";
+            file_put_contents( $this->backup_dir . '/' . $file, $sql );
+            $result = $this->restore_signed_fixture( $file );
+            $this->assertSame( $error, $result['error'] );
+            $this->assertStringNotContainsString( 'contact@example.test', wp_json_encode( $result ) );
+            $details = ( new ReflectionMethod( 'HSPSC_Admin', 'get_restore_backup_error_details' ) )->invoke( null, $result );
+            $this->assertStringNotContainsString( 'contact@example.test', implode( ' ', $details ) );
+            $this->assertStringContainsString( 'INSERT wp_users', implode( ' ', $details ) );
+        }
+    }
+
     /** @dataProvider failed_backup_reads */
     public function test_failed_database_reads_remove_the_incomplete_unsigned_backup( $pattern, $error ) {
         global $wpdb;
@@ -472,8 +647,9 @@ class HSPSC_Maintenance_Test extends WP_UnitTestCase {
 
     public static function failed_backup_reads() {
         return array(
+            'transaction failed' => array( 'START TRANSACTION', 'snapshot_failed' ),
             'schema after one completed table' => array( 'SHOW CREATE TABLE `wp_options`', 'schema_read_failed' ),
-            'second row batch' => array( 'SELECT * FROM `wp_posts` LIMIT 500, 500', 'rows_read_failed' ),
+            'second row batch' => array( 'SELECT * FROM `wp_posts` ORDER BY `ID` LIMIT 500, 500', 'rows_read_failed' ),
         );
     }
 
@@ -496,7 +672,6 @@ class HSPSC_Maintenance_Test extends WP_UnitTestCase {
         $handle = fopen( $scheme . '://backup', 'wb' );
         try {
             $writer = new ReflectionMethod( 'HSPSC_Maintenance', 'write_backup_line' );
-            $writer->setAccessible( true );
             $this->assertFalse( $writer->invoke( null, $handle, 'A complete backup line', false ) );
         } finally {
             fclose( $handle );
@@ -507,7 +682,7 @@ class HSPSC_Maintenance_Test extends WP_UnitTestCase {
     /**
      * Checks SQL dump replay without the writer's placeholder-unescape filters.
      */
-    public function test_real_database_backup_preserves_percent_values_in_another_query_context() {
+    public function test_real_database_backup_preserves_snapshot_and_percent_values_in_another_query_context() {
         global $wpdb;
 
         $original = $wpdb;
@@ -522,6 +697,14 @@ class HSPSC_Maintenance_Test extends WP_UnitTestCase {
         $reader_context_installed = false;
         $reader_filter = static function ( $query ) {
             return str_replace( '{hspsc-different-reader-placeholder}', '%', $query );
+        };
+        $writer = new wpdb( DB_USER, DB_PASSWORD, DB_NAME, DB_HOST );
+        $deleted = null;
+        $concurrent_delete = static function ( $query ) use ( $table, $writer, &$deleted ) {
+            if ( str_contains( $query, "FROM `{$table}` ORDER BY `id` LIMIT 500, 500" ) ) {
+                $deleted = $writer->query( "DELETE FROM `{$table}` WHERE `id` = 1" );
+            }
+            return $query;
         };
         $temporary_table_filters = array(
             '_create_temporary_tables' => has_filter( 'query', array( $this, '_create_temporary_tables' ) ),
@@ -541,14 +724,20 @@ class HSPSC_Maintenance_Test extends WP_UnitTestCase {
                     remove_filter( 'query', array( $this, $callback ), $priority );
                 }
             }
-            $this->assertNotFalse( $database->query( "CREATE TABLE `{$table}` (`id` bigint NOT NULL, `value` longtext)" ) );
+            $this->assertNotFalse( $database->query( "CREATE TABLE `{$table}` (`id` bigint NOT NULL PRIMARY KEY, `value` longtext) ENGINE=InnoDB" ) );
             $this->assertSame( 1, $database->insert( $table, array( 'id' => 1, 'value' => $value ) ) );
+            $extra = implode( ',', array_map( static fn ( $id ) => "($id, 'batch')", range( 2, 501 ) ) );
+            $this->assertSame( 500, $database->query( "INSERT INTO `{$table}` VALUES {$extra}" ) );
             $schema = $database->get_row( 'SHOW CREATE TABLE ' . $table, ARRAY_A );
             $this->assertStringStartsWith( 'CREATE TABLE ', $schema['Create Table'] );
             $wpdb = $database;
-
+            add_filter( 'query', $concurrent_delete );
             $backup = HSPSC_Maintenance::create_backup();
-            $this->assertTrue( $backup['ok'] );
+            remove_filter( 'query', $concurrent_delete );
+            $this->assertTrue( $backup['ok'], $backup['error'] ?? '' );
+            $this->assertSame( 1, $deleted );
+            $this->assertSame( 501, $backup['rows'] );
+            $this->assertSame( '500', $database->get_var( "SELECT COUNT(*) FROM `{$table}`" ) );
             $this->assertSame( 1, $backup['tables'] );
             $contents = $this->read_backup_contents( $backup['path'] );
             $this->assertStringContainsString( '50% _item_', $contents );
@@ -567,7 +756,12 @@ class HSPSC_Maintenance_Test extends WP_UnitTestCase {
             $result = HSPSC_Maintenance::restore_backup( $backup['file'] );
             $this->assertTrue( $result['ok'] );
             $this->assertSame( $value, $database->get_var( "SELECT `value` FROM `{$table}` WHERE `id` = 1" ) );
+            $this->assertSame( '501', $database->get_var( "SELECT COUNT(*) FROM `{$table}`" ) );
+            $this->assertSame( 'batch', $database->get_var( "SELECT `value` FROM `{$table}` WHERE `id` = 501" ) );
         } finally {
+            remove_filter( 'query', $concurrent_delete );
+            remove_filter( 'query', array( $writer, 'remove_placeholder_escape' ), 0 );
+            $writer->close();
             $database->query( "DROP TABLE IF EXISTS `{$table}`" );
             foreach ( $temporary_table_filters as $callback => $priority ) {
                 if ( false !== $priority ) {
@@ -814,7 +1008,7 @@ class HSPSC_Maintenance_Test extends WP_UnitTestCase {
     }
 
     public function test_default_backup_dir_is_scoped_to_this_wordpress_install() {
-        $dir = $this->get_backup_dir();
+        $dir = ( new ReflectionMethod( 'HSPSC_Maintenance', 'get_default_backup_dir' ) )->invoke( null );
         $site_dir = $this->get_backup_site_dir_name();
 
         $this->assertStringEndsWith( '/' . $site_dir, wp_normalize_path( $dir ) );
@@ -951,7 +1145,7 @@ class HSPSC_Maintenance_Test extends WP_UnitTestCase {
             $this->markTestSkipped( 'PHP process execution unavailable.' );
         }
         $directory = trailingslashit( sys_get_temp_dir() ) . 'hspsc-multisite-backups-' . wp_generate_uuid4();
-        wp_mkdir_p( $directory . '/wordpress' );
+        wp_mkdir_p( $directory . '/wordpress/wp-content' );
         $script = tempnam( sys_get_temp_dir(), 'hspsc-multisite-test-' );
         $body = <<<'PHP'
 define( 'ARRAY_A', 'ARRAY_A' );
@@ -965,6 +1159,7 @@ function home_url() { return 'https://example.test/site-' . get_current_blog_id(
 function site_url() { return home_url(); }
 function untrailingslashit( $path ) { return rtrim( $path, '/\\' ); }
 function trailingslashit( $path ) { return untrailingslashit( $path ) . '/'; }
+function wp_unslash( $path ) { return stripslashes( $path ); }
 function wp_normalize_path( $path ) { return str_replace( '\\', '/', $path ); }
 function wp_parse_url( $url, $part = -1 ) { return parse_url( $url, $part ); }
 function wp_is_writable( $path ) { return is_writable( $path ); }
@@ -1104,7 +1299,6 @@ PHP;
 
     private function restore_signed_fixture( $file ) {
         $method = new ReflectionMethod( 'HSPSC_Maintenance', 'sign_backup' );
-        $method->setAccessible( true );
         $this->assertTrue( $method->invoke( null, $this->backup_dir . '/' . $file ) );
         return HSPSC_Maintenance::restore_backup( $file );
     }
@@ -1119,18 +1313,9 @@ PHP;
         return (string) $contents;
     }
 
-    private function get_backup_dir() {
-        $ref = new ReflectionClass( 'HSPSC_Maintenance' );
-        $method = $ref->getMethod( 'get_backup_dir' );
-        $method->setAccessible( true );
-
-        return $method->invoke( null );
-    }
-
     private function get_backup_site_dir_name() {
         $ref = new ReflectionClass( 'HSPSC_Maintenance' );
         $method = $ref->getMethod( 'get_backup_site_dir_name' );
-        $method->setAccessible( true );
 
         return $method->invoke( null );
     }

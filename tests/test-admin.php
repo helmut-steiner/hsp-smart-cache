@@ -253,7 +253,6 @@ class HSPSC_Admin_Test extends WP_UnitTestCase {
 
 		try {
 			$method = new ReflectionMethod( 'HSPSC_Admin', 'get_admin_bar_cache_status' );
-			$method->setAccessible( true );
 			$status = $method->invoke( null );
 
 			$this->assertSame( 'HIT', $status['label'] );
@@ -275,7 +274,6 @@ class HSPSC_Admin_Test extends WP_UnitTestCase {
 		$public  = $this->create_public_cache_for_toolbar();
 		$private = null;
 		$method  = new ReflectionMethod( 'HSPSC_Admin', 'get_admin_bar_cache_status' );
-		$method->setAccessible( true );
 		try {
 			update_option( HSPSC_Settings::OPTION_KEY, array_merge( HSPSC_Settings::defaults(), array( 'cache_logged_in' => true ) ) );
 			file_put_contents( $public, '<html>Fresh public entry</html>' );
@@ -427,7 +425,6 @@ class HSPSC_Admin_Test extends WP_UnitTestCase {
 
     public function test_backup_file_normalization_preserves_sql_gz_extension() {
         $method = new ReflectionMethod( 'HSPSC_Admin', 'normalize_posted_backup_file' );
-        $method->setAccessible( true );
 
         $this->assertSame(
             'hsp-db-backup-2026-04-25_20-09-17.sql.gz',
@@ -437,7 +434,6 @@ class HSPSC_Admin_Test extends WP_UnitTestCase {
 
     public function test_backup_file_normalization_removes_paths() {
         $method = new ReflectionMethod( 'HSPSC_Admin', 'normalize_posted_backup_file' );
-        $method->setAccessible( true );
 
         $this->assertSame(
             'hsp-db-backup-2026-04-25_20-09-17.sql.gz',
@@ -447,9 +443,7 @@ class HSPSC_Admin_Test extends WP_UnitTestCase {
 
     public function test_restore_backup_error_message_includes_diagnostics() {
         $message_method = new ReflectionMethod( 'HSPSC_Admin', 'get_restore_backup_error_message' );
-        $message_method->setAccessible( true );
         $details_method = new ReflectionMethod( 'HSPSC_Admin', 'get_restore_backup_error_details' );
-        $details_method->setAccessible( true );
 
         $result = array(
             'ok' => false,
@@ -626,7 +620,6 @@ class HSPSC_Admin_Test extends WP_UnitTestCase {
         $target_url = home_url( '/clear-current-target/' );
         $ref = new ReflectionClass( 'HSPSC_Page' );
         $method = $ref->getMethod( 'get_cache_file_path_for_url' );
-        $method->setAccessible( true );
         $cache_file = $method->invoke( null, $target_url );
         file_put_contents( $cache_file, 'cached' );
         $this->assertFileExists( $cache_file );

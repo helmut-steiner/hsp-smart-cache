@@ -119,6 +119,73 @@ class HSPSC_Admin_Security_Test extends WP_UnitTestCase {
         $this->assert_state_unchanged();
     }
 
+	/** A rejected filesystem delete must reach the authenticated AJAX response. */
+	public function test_failed_clear_reports_an_error_and_blocks_old_entries_until_recovery() {
+		global $wp_filesystem;
+		$original = HSPSC_Utils::get_filesystem();
+		$this->prepare_denied_request( 'hspsc_clear', 'valid_nonce' );
+		$url  = home_url( '/stale-entry/' );
+		$file = HSPSC_Page::get_cache_file_path_for_url( $url );
+		file_put_contents( $file, 'old page' );
+		$open = new ReflectionMethod( HSPSC_Page::class, 'open_cache_snapshot' );
+		try {
+			$wp_filesystem = new class() extends WP_Filesystem_Direct {
+				public function __construct() {}
+				public function delete( $file, $recursive = false, $type = false ) {
+					return false;
+				}
+			};
+			$this->assertFalse( HSPSC_Page::clear_cache_for_url( $url ) );
+			$this->assertFalse( $open->invoke( null, $file, 3600 ) );
+			$this->assertFileExists( $file );
+			$reply = json_decode( $this->invoke_denied_action( 'ajax_clear_cache', true ), true );
+			$this->assertFalse( $reply['success'] );
+			$this->assertStringContainsString( 'could not be cleared', $reply['data']['message'] );
+			$this->assertStringNotContainsString( HSPSC_PATH, $reply['data']['message'] );
+			$this->assertFileExists( $file );
+			$wp_filesystem = $original;
+			HSPSC_Page::capture_request_generation();
+			$this->assertFalse( HSPSC_Page::clear_public_cache_for_url( home_url( '/other/' ) ) );
+			$this->assertFalse( HSPSC_Page::get_cache_info_for_url( $url )['fresh'] );
+			$this->assertFalse( $open->invoke( null, $file, 3600 ) );
+			$this->assertTrue( HSPSC_Plugin::flush_all_caches() );
+			$this->assertFileDoesNotExist( $file );
+			file_put_contents( $file, 'new page' );
+			$this->assertTrue( HSPSC_Page::get_cache_info_for_url( $url )['fresh'] );
+		} finally {
+			$wp_filesystem = $original;
+			HSPSC_Page::clear_cache();
+			HSPSC_Page::capture_request_generation();
+		}
+	}
+
+	/** Restoring lock access alone must not bring a surviving file back online. */
+	public function test_missing_lock_keeps_cache_invalid_after_permissions_recover() {
+		$state  = HSPSC_PATH . '/.page-cache-state';
+		$backup = $state . '.test';
+		$open   = new ReflectionMethod( HSPSC_Page::class, 'open_cache_snapshot' );
+		$this->assertTrue( rename( $state, $backup ) );
+		try {
+			$this->assertTrue( mkdir( $state ) );
+			$this->assertFalse( HSPSC_Page::clear_cache() );
+			$this->assertTrue( rmdir( $state ) );
+			$this->assertTrue( rename( $backup, $state ) );
+			$this->assertFalse( $open->invoke( null, $this->page_file, 3600 ) );
+			$this->assertTrue( HSPSC_Page::clear_cache() );
+			$this->assertFileDoesNotExist( $this->page_file );
+			$this->assertFileDoesNotExist( HSPSC_PATH . '/.page-purge-failed' );
+		} finally {
+			if ( is_dir( $state ) ) {
+				rmdir( $state );
+			}
+			if ( is_file( $backup ) ) {
+				rename( $backup, $state );
+			}
+			HSPSC_Page::clear_cache();
+			HSPSC_Page::capture_request_generation();
+		}
+	}
+
     private function prepare_denied_request( $nonce_action, $failure ) {
         $role = $failure === 'capability' ? 'subscriber' : 'administrator';
         wp_set_current_user( self::factory()->user->create( array( 'role' => $role ) ) );

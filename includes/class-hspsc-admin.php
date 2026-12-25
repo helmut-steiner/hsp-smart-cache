@@ -116,8 +116,8 @@ class HSPSC_Admin {
 			self::deny_access();
 		}
 		check_admin_referer( 'hspsc_clear' );
-		HSPSC_Plugin::flush_all_caches();
-		self::safe_redirect( admin_url( 'options-general.php?page=hsp-smart-cache&cache=cleared#hspsc-panel-cache' ) );
+		$notice = HSPSC_Plugin::flush_all_caches() ? 'cleared' : 'failed';
+		self::safe_redirect( admin_url( 'options-general.php?page=hsp-smart-cache&cache=' . $notice . '#hspsc-panel-cache' ) );
 	}
 
 	/**
@@ -126,8 +126,9 @@ class HSPSC_Admin {
 	public static function handle_clear_current() {
 		self::ensure_admin_bar_access( 'hspsc_clear_current' );
 		$url = self::get_target_url();
-		if ( $url ) {
-			HSPSC_Page::clear_cache_for_url( $url );
+		if ( $url && ! HSPSC_Page::clear_cache_for_url( $url ) ) {
+			self::safe_redirect( admin_url( 'options-general.php?page=hsp-smart-cache&cache=failed#hspsc-panel-cache' ) );
+			return;
 		}
 		self::redirect_back();
 	}
@@ -137,7 +138,10 @@ class HSPSC_Admin {
 	 */
 	public static function handle_clear_all() {
 		self::ensure_admin_bar_access( 'hspsc_clear_all' );
-		HSPSC_Plugin::flush_all_caches();
+		if ( ! HSPSC_Plugin::flush_all_caches() ) {
+			self::safe_redirect( admin_url( 'options-general.php?page=hsp-smart-cache&cache=failed#hspsc-panel-cache' ) );
+			return;
+		}
 		self::redirect_back();
 	}
 
@@ -655,7 +659,7 @@ class HSPSC_Admin {
 		update_option( HSPSC_Settings::OPTION_KEY, $options );
 
 		self::send_ajax_success(
-			__( 'Settings saved. Related caches were refreshed.', 'hsp-smart-cache' ),
+			__( 'Settings saved.', 'hsp-smart-cache' ),
 			array( 'options' => $options )
 		);
 	}
@@ -666,9 +670,20 @@ class HSPSC_Admin {
 	public static function ajax_clear_cache() {
 		self::ensure_ajax_access( 'hspsc_clear' );
 
-		HSPSC_Plugin::flush_all_caches();
-
+		if ( ! HSPSC_Plugin::flush_all_caches() ) {
+			self::send_ajax_error( self::purge_error_message(), 500 );
+			return;
+		}
 		self::send_ajax_success( __( 'All caches cleared.', 'hsp-smart-cache' ) );
+	}
+
+	/**
+	 * Provides a recovery step without disclosing server paths.
+	 *
+	 * @return string Translated cache deletion error.
+	 */
+	protected static function purge_error_message() {
+		return __( 'The cache could not be cleared completely. Check file permissions and clear all caches again.', 'hsp-smart-cache' );
 	}
 
 	/**
@@ -783,7 +798,7 @@ class HSPSC_Admin {
 
 		$backup = HSPSC_Maintenance::create_backup();
 		if ( empty( $backup['ok'] ) ) {
-			self::send_ajax_error( __( 'Database backup failed.', 'hsp-smart-cache' ) );
+			self::send_ajax_error( __( 'Database backup failed.', 'hsp-smart-cache' ) . ' ' . __( 'Backups require a private directory outside the web root and InnoDB tables. Check the hspsc_db_backup_dir setting.', 'hsp-smart-cache' ) );
 		}
 
 		set_transient( 'hspsc_db_last_backup', $backup, 15 * MINUTE_IN_SECONDS );
@@ -805,7 +820,7 @@ class HSPSC_Admin {
 
 		$backup = HSPSC_Maintenance::create_backup();
 		if ( empty( $backup['ok'] ) ) {
-			self::send_ajax_error( __( 'Database backup failed. Optimization was not executed.', 'hsp-smart-cache' ) );
+			self::send_ajax_error( __( 'Database backup failed. Optimization was not executed.', 'hsp-smart-cache' ) . ' ' . __( 'Backups require a private directory outside the web root and InnoDB tables. Check the hspsc_db_backup_dir setting.', 'hsp-smart-cache' ) );
 		}
 
 		set_transient( 'hspsc_db_last_backup', $backup, 15 * MINUTE_IN_SECONDS );
@@ -1034,11 +1049,11 @@ class HSPSC_Admin {
 			);
 		}
 
-		if ( ! empty( $result['failed_statement'] ) ) {
+		if ( ! empty( $result['failure'] ) ) {
 			$details[] = sprintf(
-				/* translators: %s is a shortened SQL statement. */
+				/* translators: %s is the operation and table name. */
 				__( 'Failed SQL: %s', 'hsp-smart-cache' ),
-				$result['failed_statement']
+				strtoupper( $result['failure']['type'] ) . ' ' . $result['failure']['table']
 			);
 		}
 
@@ -1110,10 +1125,10 @@ class HSPSC_Admin {
 					continue;
 				}
 				$details[] = sprintf(
-					/* translators: 1: skip reason, 2: SQL preview. */
+					/* translators: 1: skip reason, 2: statement number, operation and table name. */
 					__( 'Skipped SQL (%1$s): %2$s', 'hsp-smart-cache' ),
 					isset( $skipped['reason'] ) ? $skipped['reason'] : 'unknown',
-					isset( $skipped['statement'] ) ? $skipped['statement'] : ''
+					isset( $skipped['number'] ) ? '#' . intval( $skipped['number'] ) . ' ' . strtoupper( $skipped['type'] ) . ' ' . $skipped['table'] : ''
 				);
 			}
 		}
@@ -1645,12 +1660,17 @@ class HSPSC_Admin {
 			'browser_cache'   => __( 'Browser cache headers', 'hsp-smart-cache' ),
 			'object_cache'    => __( 'Persistent object cache', 'hsp-smart-cache' ),
 		);
+		if ( ! HSPSC_Object::can_manage_dropin() ) {
+			unset( $statuses['object_cache'] );
+		}
 		?>
 		<div class="hspsc-card">
 			<h2 class="hspsc-section-title"><?php esc_html_e( 'Cache Operations', 'hsp-smart-cache' ); ?></h2>
 			<p class="hspsc-section-lede"><?php esc_html_e( 'Rebuild the public page cache in the background, or clear the page, asset, and object caches.', 'hsp-smart-cache' ); ?></p>
 			<?php if ( 'cleared' === $cache_notice ) : ?>
 				<div class="notice notice-success"><p><?php echo esc_html__( 'Cache cleared.', 'hsp-smart-cache' ); ?></p></div>
+			<?php elseif ( 'failed' === $cache_notice ) : ?>
+				<div class="notice notice-error"><p><?php echo esc_html( self::purge_error_message() ); ?></p></div>
 			<?php endif; ?>
 			<h3><?php esc_html_e( 'Saved cache settings', 'hsp-smart-cache' ); ?></h3>
 			<dl class="hspsc-cache-summary">
@@ -1784,10 +1804,15 @@ class HSPSC_Admin {
 				<tr>
 					<th scope="row"><?php echo esc_html__( 'Object Cache', 'hsp-smart-cache' ); ?></th>
 					<td>
-						<label>
-							<input form="hspsc-settings-form" type="checkbox" name="<?php echo esc_attr( HSPSC_Settings::OPTION_KEY ); ?>[object_cache]" value="1" <?php checked( $options['object_cache'] ); ?> title="<?php echo esc_attr__( 'Use file-based persistent object cache drop-in.', 'hsp-smart-cache' ); ?>" />
-							<?php echo esc_html__( 'Enable file-based persistent object cache (drop-in)', 'hsp-smart-cache' ); ?>
-						</label>
+						<?php if ( is_multisite() ) : ?>
+							<p class="description"><?php esc_html_e( 'Network administrators manage the shared object cache drop-in on the main site of the primary network.', 'hsp-smart-cache' ); ?></p>
+						<?php endif; ?>
+						<?php if ( HSPSC_Object::can_manage_dropin() ) : ?>
+							<label>
+								<input form="hspsc-settings-form" type="checkbox" name="<?php echo esc_attr( HSPSC_Settings::OPTION_KEY ); ?>[object_cache]" value="1" <?php checked( $options['object_cache'] ); ?> title="<?php echo esc_attr__( 'Use file-based persistent object cache drop-in.', 'hsp-smart-cache' ); ?>" />
+								<?php echo esc_html__( 'Enable file-based persistent object cache (drop-in)', 'hsp-smart-cache' ); ?>
+							</label>
+						<?php endif; ?>
 						<p>
 							<label>
 								<?php echo esc_html__( 'Default TTL for uncached entries (seconds)', 'hsp-smart-cache' ); ?>
@@ -2025,7 +2050,7 @@ class HSPSC_Admin {
 				<div class="notice notice-success"><p><?php echo esc_html__( 'Database analysis completed.', 'hsp-smart-cache' ); ?></p></div>
 			<?php endif; ?>
 			<?php if ( 'backupfailed' === $db_notice ) : ?>
-				<div class="notice notice-error"><p><?php echo esc_html__( 'Database backup failed. Optimization was not executed.', 'hsp-smart-cache' ); ?></p></div>
+				<div class="notice notice-error"><p><?php echo esc_html__( 'Database backup failed. Optimization was not executed.', 'hsp-smart-cache' ) . ' ' . esc_html__( 'Backups require a private directory outside the web root and InnoDB tables. Check the hspsc_db_backup_dir setting.', 'hsp-smart-cache' ); ?></p></div>
 			<?php endif; ?>
 			<?php if ( 'backupcreated' === $db_notice ) : ?>
 				<div class="notice notice-success"><p><?php echo esc_html__( 'Database backup created.', 'hsp-smart-cache' ); ?></p></div>
@@ -2073,7 +2098,7 @@ class HSPSC_Admin {
 			</div>
 
 			<p class="hspsc-note"><?php echo esc_html__( 'A timestamped backup is created automatically before optimization starts.', 'hsp-smart-cache' ); ?></p>
-			<p class="hspsc-callout"><?php echo esc_html__( 'Database cleanup deletes revisions, trashed posts, spam comments, and expired transients. Table optimization can be slow on large databases.', 'hsp-smart-cache' ); ?></p>
+			<p class="hspsc-callout"><?php echo esc_html__( 'Create a backup before cleanup. Cleanup permanently deletes unlocked revisions, auto-drafts and trashed posts older than seven days, spam and trashed comments, and expired transients. Only optimization creates a backup automatically.', 'hsp-smart-cache' ); ?></p>
 
 			<div id="hspsc-db-analysis-panel" class="hspsc-dynamic-panel">
 				<?php echo self::get_db_analysis_html( $db_analysis ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- The rendering helper escapes each dynamic value in its appropriate HTML context. ?>

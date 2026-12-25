@@ -161,9 +161,9 @@ msgstr "Возраст: %1$s | TTL: %2$ds | Размер: %3$s"
 msgid "TTL: %1$ds | Size: %2$s"
 msgstr "TTL: %1$ds | Размер: %2$s"
 
-#: includes/class-hspsc-admin.php:745
-msgid "Settings saved. Related caches were refreshed."
-msgstr "Настройки сохранены. Соответствующие кеши обновлены."
+#: includes/class-hspsc-admin.php:662
+msgid "Settings saved."
+msgstr "Настройки сохранены."
 
 #: includes/class-hspsc-admin.php:758
 msgid "All caches cleared."
@@ -1241,14 +1241,18 @@ msgstr ""
 "Перед началом оптимизации автоматически создаётся резервная копия с отметкой "
 "времени."
 
-#: includes/class-hspsc-admin.php:2166
+#: includes/class-hspsc-admin.php:2101
 msgid ""
-"Database cleanup deletes revisions, trashed posts, spam comments, and expired"
-" transients. Table optimization can be slow on large databases."
+"Create a backup before cleanup. Cleanup permanently deletes unlocked "
+"revisions, auto-drafts and trashed posts older than seven days, spam and "
+"trashed comments, and expired transients. Only optimization creates a backup"
+" automatically."
 msgstr ""
-"Очистка базы данных удаляет редакции, записи в корзине, спам-комментарии и "
-"просроченные транзиенты. Оптимизация таблиц больших баз данных может занять "
-"много времени."
+"Перед очисткой создайте резервную копию. Очистка безвозвратно удаляет "
+"незаблокированные редакции, автоматические черновики и записи в корзине "
+"старше семи дней. Также удаляются спам, комментарии в корзине и временные "
+"данные с истёкшим сроком действия. Резервная копия создаётся автоматически "
+"только при оптимизации."
 
 #: includes/class-hspsc-admin.php:2180
 msgid "Made by Helmut Steiner Productions with ❤️ in Vienna"
@@ -1338,3 +1342,28 @@ msgstr "Объектный кеш включён, но расширение drop
 #: includes/class-hspsc-updater.php:194
 msgid "Could not prepare the GitHub release package for installation."
 msgstr "Не удалось подготовить пакет выпуска с GitHub для установки."
+
+#: includes/class-hspsc-admin.php:801 includes/class-hspsc-admin.php:823 includes/class-hspsc-admin.php:2053
+msgid ""
+"Backups require a private directory outside the web root and InnoDB tables. "
+"Check the hspsc_db_backup_dir setting."
+msgstr ""
+"Для резервного копирования нужны закрытый каталог за пределами корневого "
+"каталога веб-сервера и таблицы InnoDB. Проверьте настройку "
+"hspsc_db_backup_dir."
+
+#: includes/class-hspsc-admin.php:1808
+msgid ""
+"Network administrators manage the shared object cache drop-in on the main "
+"site of the primary network."
+msgstr ""
+"Администраторы сети управляют общим модулем объектного кеша на главном сайте"
+" основной сети."
+
+#: includes/class-hspsc-admin.php:686
+msgid ""
+"The cache could not be cleared completely. Check file permissions and clear "
+"all caches again."
+msgstr ""
+"Не удалось полностью очистить кеш. Проверьте права доступа к файлам и снова "
+"очистите все кеши."

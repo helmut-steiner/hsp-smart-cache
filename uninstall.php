@@ -47,9 +47,11 @@ function hspsc_uninstall() {
 		if ( $fs->exists( $htaccess ) && $fs->is_writable( $htaccess ) ) {
 			$contents = $fs->get_contents( $htaccess );
 			if ( false !== $contents ) {
-				$pattern  = '/\n?# BEGIN HSP Smart Cache.*?# END HSP Smart Cache\n?/s';
-				$contents = preg_replace( $pattern, '', $contents );
-				$fs->put_contents( $htaccess, $contents );
+				require_once __DIR__ . '/includes/class-hspsc-static-assets.php';
+				$updated = HSPSC_Static_Assets::replace_htaccess_block( $contents, '' );
+				if ( $updated !== $contents ) {
+					$fs->put_contents( $htaccess, $updated );
+				}
 			}
 		}
 	}

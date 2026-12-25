@@ -92,6 +92,30 @@ class HSPSC_Rebuild_Test extends WP_UnitTestCase {
 		$this->assertArrayNotHasKey( 'accept', $complete );
 	}
 
+	/** Schema migration discards old reports but never stops a newly redacted job. */
+	public function test_upgrade_removes_legacy_unredacted_results_once() {
+		update_option( HSPSC_Rebuild::OPTION, array( 'url' => home_url( '/?token=legacy' ) ), false );
+		update_option( 'hspsc_cache_schema', 6 );
+		HSPSC_Plugin::maybe_upgrade_cache_schema();
+		$this->assertFalse( get_option( HSPSC_Rebuild::OPTION ) );
+		$job = HSPSC_Rebuild::start();
+		$this->assertTrue( HSPSC_Rebuild::reset( true ) );
+		$this->assertSame( $job['id'], HSPSC_Rebuild::get_status()['id'] );
+	}
+
+	/** Even the first checkpoint must exclude secrets, including sitemap credentials. */
+	public function test_excluded_sitemap_query_is_never_saved_or_retried() {
+		$this->configure_sitemap( home_url( '/index.xml?token=private-fixture' ) );
+		$job = HSPSC_Rebuild::start();
+		$this->assertIsArray( $job );
+		$stored = get_option( HSPSC_Rebuild::OPTION );
+		$this->assertStringNotContainsString( 'private-fixture', wp_json_encode( $stored ) );
+		$this->assertSame( 'excluded', reset( $stored['sitemaps'] )['reason'] );
+		$done = $this->drain( $job['id'] );
+		$this->assertFalse( $done['retryable'] );
+		$this->assertSame( array( home_url( '/' ) ), array_column( $this->requests, 'url' ) );
+	}
+
 	public function test_retry_processes_failed_sitemap_and_page_only_and_preserves_public_files() {
 		$root = home_url( '/rebuild-sitemap.xml' );
 		$good_leaf = home_url( '/rebuild-good-leaf.xml' );
@@ -109,7 +133,16 @@ class HSPSC_Rebuild_Test extends WP_UnitTestCase {
 
 		$job = HSPSC_Rebuild::start();
 		$this->assertIsArray( $job );
-		$failed = $this->drain( $job['id'] );
+		$inspect = function ( $checkpoint ) {
+			$this->assertStringNotContainsString( 'mock-secret-value', wp_json_encode( $checkpoint ) );
+			return $checkpoint;
+		};
+		add_filter( 'pre_update_option_' . HSPSC_Rebuild::OPTION, $inspect );
+		try {
+			$failed = $this->drain( $job['id'] );
+		} finally {
+			remove_filter( 'pre_update_option_' . HSPSC_Rebuild::OPTION, $inspect );
+		}
 		$this->assertSame( 'failed', $failed['state'] );
 		$this->assertSame( 2, $failed['cached'] );
 		$this->assertSame( 1, $failed['failed'] );
@@ -119,6 +152,7 @@ class HSPSC_Rebuild_Test extends WP_UnitTestCase {
 		$this->assertTrue( $failed['retryable'] );
 		$this->assertNotContains( $private, array_column( $this->requests, 'url' ) );
 		$this->assertStringNotContainsString( 'mock-secret-value', wp_json_encode( $failed ) );
+		$this->assertStringNotContainsString( 'mock-secret-value', wp_json_encode( get_option( HSPSC_Rebuild::OPTION ) ) );
 		$this->assertStringNotContainsString( 'internal HTTP error text', wp_json_encode( $failed ) );
 		$reported = array_column( $failed['results'], 'url' );
 		$this->assertContains( $good_page, $reported );

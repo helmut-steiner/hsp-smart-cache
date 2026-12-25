@@ -161,20 +161,21 @@ class HSPSC_Utils {
 	 * Deletes a cache directory's contents without following symbolic links.
 	 *
 	 * @param string $dir Absolute cache directory path.
-	 * @return void
+	 * @return bool Whether all contents were removed or the directory was absent.
 	 */
 	public static function delete_dir_contents( $dir ) {
-		$fs = self::get_filesystem();
-		if ( ! $fs ) {
-			return;
+		if ( ! file_exists( $dir ) && ! is_link( $dir ) ) {
+			return true;
 		}
-		if ( ! is_dir( $dir ) || is_link( $dir ) ) {
-			return;
+		$fs = self::get_filesystem();
+		if ( ! $fs || ! is_dir( $dir ) || is_link( $dir ) || ! is_readable( $dir ) ) {
+			return false;
 		}
 		$items = scandir( $dir );
-		if ( ! $items ) {
-			return;
+		if ( false === $items ) {
+			return false;
 		}
+		$complete = true;
 		foreach ( $items as $item ) {
 			if ( '.' === $item || '..' === $item ) {
 				continue;
@@ -183,12 +184,18 @@ class HSPSC_Utils {
 			if ( is_link( $path ) ) {
 				wp_delete_file( $path );
 			} elseif ( is_dir( $path ) ) {
-				self::delete_dir_contents( $path );
-				$fs->rmdir( $path, false );
+				if ( self::delete_dir_contents( $path ) ) {
+					$fs->rmdir( $path, false );
+				}
 			} else {
 				$fs->delete( $path );
 			}
+			clearstatcache( true, $path );
+			if ( file_exists( $path ) || is_link( $path ) ) {
+				$complete = false;
+			}
 		}
+		return $complete;
 	}
 
 	/**
@@ -908,6 +915,8 @@ class HSPSC_Utils {
 			'fluent-cart',
 			'rest_route',
 			'preview',
+			'unapproved',
+			'moderation-hash',
 			'wcmlc',
 			'edd_action',
 			'add_to_cart',

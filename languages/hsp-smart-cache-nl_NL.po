@@ -163,9 +163,9 @@ msgstr "Leeftijd: %1$s | Geldigheidsduur: %2$ds | Grootte: %3$s"
 msgid "TTL: %1$ds | Size: %2$s"
 msgstr "Geldigheidsduur: %1$ds | Grootte: %2$s"
 
-#: includes/class-hspsc-admin.php:745
-msgid "Settings saved. Related caches were refreshed."
-msgstr "Instellingen opgeslagen. Gerelateerde caches zijn vernieuwd."
+#: includes/class-hspsc-admin.php:662
+msgid "Settings saved."
+msgstr "Instellingen opgeslagen."
 
 #: includes/class-hspsc-admin.php:758
 msgid "All caches cleared."
@@ -1236,14 +1236,18 @@ msgstr ""
 "Voordat de optimalisatie begint, wordt automatisch een back-up met "
 "tijdstempel gemaakt."
 
-#: includes/class-hspsc-admin.php:2166
+#: includes/class-hspsc-admin.php:2101
 msgid ""
-"Database cleanup deletes revisions, trashed posts, spam comments, and expired"
-" transients. Table optimization can be slow on large databases."
+"Create a backup before cleanup. Cleanup permanently deletes unlocked "
+"revisions, auto-drafts and trashed posts older than seven days, spam and "
+"trashed comments, and expired transients. Only optimization creates a backup"
+" automatically."
 msgstr ""
-"Het opschonen van de database verwijdert revisies, berichten in de "
-"prullenbak, spamreacties en verlopen transients. Tabeloptimalisatie kan bij "
-"grote databases lang duren."
+"Maak een back-up vóór het opschonen. Bij het opschonen worden niet-"
+"vergrendelde revisies, automatische concepten en berichten in de prullenbak "
+"die ouder zijn dan zeven dagen definitief verwijderd. Ook spamreacties, "
+"reacties in de prullenbak en verlopen transients worden verwijderd. Alleen "
+"bij optimalisatie wordt automatisch een back-up gemaakt."
 
 #: includes/class-hspsc-admin.php:2180
 msgid "Made by Helmut Steiner Productions with ❤️ in Vienna"
@@ -1332,3 +1336,27 @@ msgstr "Objectcache ingeschakeld, maar drop-in ontbreekt."
 #: includes/class-hspsc-updater.php:194
 msgid "Could not prepare the GitHub release package for installation."
 msgstr "Het GitHub-releasepakket kon niet worden voorbereid voor installatie."
+
+#: includes/class-hspsc-admin.php:801 includes/class-hspsc-admin.php:823 includes/class-hspsc-admin.php:2053
+msgid ""
+"Backups require a private directory outside the web root and InnoDB tables. "
+"Check the hspsc_db_backup_dir setting."
+msgstr ""
+"Voor back-ups zijn een privémap buiten de webroot en InnoDB-tabellen "
+"vereist. Controleer de instelling hspsc_db_backup_dir."
+
+#: includes/class-hspsc-admin.php:1808
+msgid ""
+"Network administrators manage the shared object cache drop-in on the main "
+"site of the primary network."
+msgstr ""
+"Netwerkbeheerders beheren de gedeelde drop-in voor de objectcache op de "
+"hoofdsite van het primaire netwerk."
+
+#: includes/class-hspsc-admin.php:686
+msgid ""
+"The cache could not be cleared completely. Check file permissions and clear "
+"all caches again."
+msgstr ""
+"De cache kon niet volledig worden geleegd. Controleer de bestandsrechten en "
+"leeg alle caches opnieuw."

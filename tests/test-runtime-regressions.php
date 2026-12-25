@@ -30,7 +30,10 @@ class HSPSC_Runtime_Regressions_Test extends WP_UnitTestCase {
 				$this->assertSame( $before + 1, $requests );
 			}
 			delete_site_transient( HSPSC_Updater::RELEASE_TRANSIENT );
-			$response = array( 'response' => array( 'code' => 200 ), 'body' => '{"tag_name":"v9.9.9"}' );
+			$response = array(
+				'response' => array( 'code' => 200 ),
+				'body'     => '{"tag_name":"v9.9.9","draft":false,"prerelease":false,"assets":[{"name":"hsp-smart-cache-v9.9.9.zip","state":"uploaded","size":412574,"browser_download_url":"https://github.com/helmut-steiner/hsp-smart-cache/releases/download/v9.9.9/hsp-smart-cache-v9.9.9.zip"}]}',
+			);
 			$this->assertSame( 'v9.9.9', $method->invoke( null )['tag_name'] );
 		} finally {
 			remove_filter( 'pre_http_request', $http, 10 );

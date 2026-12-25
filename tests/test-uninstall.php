@@ -21,6 +21,11 @@ class HSPSC_Uninstall_Test extends WP_UnitTestCase {
         wp_mkdir_p( $outside );
         wp_mkdir_p( dirname( $cache ) );
         wp_mkdir_p( $directory . '/wordpress' );
+		$eol    = $link_root ? "\r\n" : "\n";
+		$before = '# Existing configuration' . $eol;
+		$after  = 'Options -Indexes' . $eol;
+		$block  = HSPSC_Static_Assets::HTACCESS_BEGIN . $eol . 'Old rules' . $eol . HSPSC_Static_Assets::HTACCESS_END . $eol;
+		file_put_contents( $directory . '/wordpress/.htaccess', $before . $block . $after );
         file_put_contents( $outside . '/sentinel.txt', 'outside cache' );
         file_put_contents( $directory . '/content/object-cache.php', '<?php // Another plugin owns this drop-in.' );
         if ( ! $link_root ) {
@@ -82,6 +87,7 @@ PHP;
             $this->assertTrue( $result['link_exists'] );
             $this->assertTrue( $result['job_removed'] );
             $this->assertTrue( $result['job_unscheduled'] );
+			$this->assertSame( $before . $after, file_get_contents( $directory . '/wordpress/.htaccess' ) );
         } finally {
             if ( is_link( $link ) ) {
                 unlink( $link );

@@ -1,5 +1,10 @@
 ﻿# Changelog
 
+## 0.12.0
+
+- Discover public sitemaps from robots.txt during full cache rebuilds when the Sitemap URL field is empty. Use the WordPress sitemap if robots.txt is unavailable or has no eligible entries.
+- Keep manual sitemap URLs and single-page rebuilds independent of robots.txt. Retry failed sitemaps directly without repeating discovery.
+
 ## 0.11.1
 
 - Bypass caching on comment moderation links and refresh cached pages when comment visibility or site display settings change.

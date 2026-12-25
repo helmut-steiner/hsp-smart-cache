@@ -1,6 +1,71 @@
 <?php
 
 class HSPSC_Preload_Test extends WP_UnitTestCase {
+	public function test_robots_directives_preserve_query_strings_and_ignore_unrelated_lines() {
+		$url     = home_url( '/robots.txt' );
+		$first   = home_url( '/?sitemap=index&lang=de' );
+		$second  = home_url( '/index-2.xml' );
+		$body    = "\xEF\xBB\xBF \tSiTeMaP \t:\t" . $first . "\r"
+			. "Disallow: /Sitemap: /ignored.xml\n# Sitemap: " . home_url( '/comment.xml' ) . "\r\n"
+			. "Sitemap: $first # duplicate\nUser-agent: Example\nSitemap: $second\t# comment\n"
+			. "Sitemap: /relative.xml\nNot-Sitemap: $first\nSitemap: $first extra\n";
+		$request = function ( $preempt, $args, $target ) use ( $url, $body ) {
+			$this->assertSame( $url, $target );
+			$this->assertSame( 6, $args['timeout'] );
+			$this->assertSame( HSPSC_Preload::MAX_ROBOTS_BYTES + 1, $args['limit_response_size'] );
+			$this->assertSame( 'text/plain', $args['headers']['Accept'] );
+			return array( 'response' => array( 'code' => 200 ), 'body' => $body );
+		};
+		add_filter( 'pre_http_request', $request, 10, 3 );
+		try {
+			$result = HSPSC_Preload::fetch_robots( $url, 6, HSPSC_Rebuild::MAX_DISCOVERY_BYTES );
+		} finally {
+			remove_filter( 'pre_http_request', $request, 10 );
+		}
+		$this->assertSame( strlen( $body ), $result['bytes'] );
+		$this->assertSame( array( $first, $second ), array_values( $result['locations'] ) );
+	}
+
+	/** @dataProvider unusable_robots_responses */
+	public function test_robots_rejects_unusable_bodies_instead_of_reading_partial_directives( $headers, $size, $budget ) {
+		$request = function ( $preempt, $args ) use ( $headers, $size, $budget ) {
+			$this->assertSame( min( $budget, HSPSC_Preload::MAX_ROBOTS_BYTES ) + 1, $args['limit_response_size'] );
+			$body = "Sitemap: https://example.org/map.xml\n";
+			return array( 'response' => array( 'code' => 200 ), 'headers' => $headers, 'body' => str_pad( $body, $size, ' ' ) );
+		};
+		add_filter( 'pre_http_request', $request, 10, 2 );
+		try {
+			$result = HSPSC_Preload::fetch_robots( home_url( '/robots.txt' ), 5, $budget );
+		} finally {
+			remove_filter( 'pre_http_request', $request, 10 );
+		}
+		$this->assertSame( array(), $result['locations'] );
+	}
+
+	public static function unusable_robots_responses() {
+		return array(
+			'encoded'        => array( array( 'content-encoding' => 'gzip' ), 64, 128 ),
+			'HTML error'     => array( array( 'content-type' => 'text/html' ), 64, 128 ),
+			'file too large' => array( array(), HSPSC_Preload::MAX_ROBOTS_BYTES + 1, HSPSC_Rebuild::MAX_DISCOVERY_BYTES ),
+			'byte budget'    => array( array(), 65, 64 ),
+		);
+	}
+
+	public function test_private_or_out_of_budget_robots_requests_do_not_reach_http() {
+		$mock = function () {
+			$this->fail( 'An ineligible robots request reached HTTP.' );
+		};
+		add_filter( 'pre_http_request', $mock );
+		try {
+			foreach ( array( 'https://other.example/robots.txt', admin_url( 'robots.txt' ), home_url( '/robots.txt?token=hidden' ) ) as $url ) {
+				$this->assertSame( array(), HSPSC_Preload::fetch_robots( $url, 5, 1024 )['locations'] );
+			}
+			$this->assertSame( 0, HSPSC_Preload::fetch_robots( home_url( '/robots.txt' ), 5, 0 )['bytes'] );
+		} finally {
+			remove_filter( 'pre_http_request', $mock );
+		}
+	}
+
 	public function test_sitemap_url_defaults_to_the_actual_core_index() {
 		update_option( HSPSC_Settings::OPTION_KEY, array_merge( HSPSC_Settings::defaults(), array( 'preload_sitemap_url' => '' ) ) );
 		$this->assertSame( wp_sitemaps_get_server()->index->get_index_url(), HSPSC_Preload::get_sitemap_url() );

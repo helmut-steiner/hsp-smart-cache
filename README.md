@@ -31,11 +31,11 @@ Install the latest maintenance/security patches for WordPress and your chosen PH
 - Tab changes preserve unsaved edits. **Save all settings** saves settings from every tab.
 - Use **Clear All Caches** to purge.
 - Use **Run Cache Tests** under **Advanced** to validate cache routines and permissions.
-- Use **Rebuild all public page caches** to rebuild anonymous sitemap pages in the background. Progress, verified results, and retry are available in the toolbar notice and settings report; admin and settings pages remain uncached.
+- Use **Rebuild all public page caches** to rebuild anonymous sitemap pages in the background. Leave **Sitemap URL** empty to discover sitemaps from `robots.txt` with the WordPress index as a fallback. Enter an explicit sitemap URL to override discovery. Progress, verified results, and retry are available in the toolbar notice and settings report; admin and settings pages remain uncached.
 
 ## Tagged Releases
 
-Push a stable version tag such as `v0.11.0` after updating the plugin header, `HSPSC_VERSION`, readme stable tag, and matching `## 0.11.0` changelog section. The tag must point to the commit containing those updates and the release workflow.
+Push a stable version tag such as `v0.12.0` after updating the plugin header, `HSPSC_VERSION`, readme stable tag, and matching `## 0.12.0` changelog section. The tag must point to the commit containing those updates and the release workflow.
 
 The release workflow runs the PHP 8.4/8.5 checks, validates matching version metadata, packages only runtime files, and publishes a GitHub Release. Its message is exactly the matching `CHANGELOG.md` bullet list; older entries and the Unreleased section are excluded. A manual rerun can select the same tag. Invalid tags, missing notes, and failed checks prevent publication.
 

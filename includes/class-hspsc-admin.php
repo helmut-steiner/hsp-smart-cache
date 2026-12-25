@@ -1837,9 +1837,9 @@ class HSPSC_Admin {
 						<p>
 							<label>
 								<?php echo esc_html__( 'Sitemap URL', 'hsp-smart-cache' ); ?>
-								<input form="hspsc-settings-form" type="url" class="regular-text" name="<?php echo esc_attr( HSPSC_Settings::OPTION_KEY ); ?>[preload_sitemap_url]" value="<?php echo esc_attr( $options['preload_sitemap_url'] ); ?>" placeholder="<?php echo esc_attr( home_url( '/wp-sitemap.xml' ) ); ?>" />
+								<input form="hspsc-settings-form" type="url" class="regular-text" name="<?php echo esc_attr( HSPSC_Settings::OPTION_KEY ); ?>[preload_sitemap_url]" value="<?php echo esc_attr( $options['preload_sitemap_url'] ); ?>" aria-describedby="hspsc-sitemap-description" />
 							</label>
-							<span class="description"><?php esc_html_e( 'Leave blank to use the site’s default sitemap.', 'hsp-smart-cache' ); ?></span>
+							<span id="hspsc-sitemap-description" class="description"><?php esc_html_e( 'Leave blank to find sitemaps in robots.txt. If no usable entries are found, the rebuild uses the WordPress sitemap.', 'hsp-smart-cache' ); ?></span>
 						</p>
 						<p>
 							<label>

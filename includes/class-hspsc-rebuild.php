@@ -271,7 +271,13 @@ class HSPSC_Rebuild {
 				break;
 			}
 		}
-		self::enqueue( $job, 'sitemaps', HSPSC_Preload::get_sitemap_url() );
+		// Defer the optional network request until a worker has purged and armed recovery.
+		if ( '' === HSPSC_Settings::get( 'preload_sitemap_url', '' ) ) {
+			$job['robots_url'] = HSPSC_Preload::get_robots_url();
+		}
+		if ( empty( $job['robots_url'] ) ) {
+			self::enqueue( $job, 'sitemaps', HSPSC_Preload::get_sitemap_url() );
+		}
 		return $job;
 	}
 
@@ -381,6 +387,9 @@ class HSPSC_Rebuild {
 	 * @return array|null Bucket and record key, or null when all work is done.
 	 */
 	protected static function next_work( &$job ) {
+		if ( ! empty( $job['robots_url'] ) ) {
+			return array( 'robots', 0 );
+		}
 		foreach ( array( 'sitemaps', 'pages' ) as $bucket ) {
 			$keys = array_keys( $job[ $bucket ] );
 			while ( isset( $keys[ $job['cursor'][ $bucket ] ] ) ) {
@@ -401,6 +410,13 @@ class HSPSC_Rebuild {
 	 */
 	protected static function recover_interrupted_work( &$job ) {
 		if ( null !== $job['in_flight'] ) {
+			if ( 'robots' === $job['in_flight'][0] ) {
+				// An interrupted optional lookup must not strand the job or repeat indefinitely.
+				unset( $job['robots_url'] );
+				$job['in_flight'] = null;
+				self::enqueue( $job, 'sitemaps', HSPSC_Preload::get_core_sitemap_url() );
+				return;
+			}
 			list( $bucket, $key )             = $job['in_flight'];
 			$job[ $bucket ][ $key ]['status'] = 'failed';
 			$job[ $bucket ][ $key ]['reason'] = 'worker-interrupted';
@@ -409,14 +425,52 @@ class HSPSC_Rebuild {
 	}
 
 	/**
-	 * Warms one page or adds the children of one sitemap.
+	 * Queue permitted root sitemaps without checkpointing untrusted robots.txt lines.
+	 *
+	 * @param array $job Durable job state.
+	 */
+	protected static function discover_sitemaps( &$job ) {
+		$source = $job['robots_url'];
+		unset( $job['robots_url'] );
+		if ( in_array( HSPSC_Page::get_url_origin( $source ), $job['origins'], true ) ) {
+			$result                  = HSPSC_Preload::fetch_robots( $source, $job['timeout'], self::MAX_DISCOVERY_BYTES - $job['discovery_bytes'] );
+			$job['discovery_bytes'] += $result['bytes'];
+			$checked                 = 0;
+			foreach ( $result['locations'] as $url ) {
+				if ( $source === $url || strlen( $url ) > self::MAX_URL_LENGTH || ! in_array( HSPSC_Page::get_url_origin( $url ), $job['origins'], true ) ) {
+					continue;
+				}
+				// Bound post and language lookups even when all local candidates are private.
+				if ( ++$checked > self::MAX_SITEMAPS ) {
+					self::record_limit( $job, $source, 'sitemap-count-limit' );
+					break;
+				}
+				if ( '' !== HSPSC_Page::validate_public_warming_url( $url, true ) ) {
+					continue;
+				}
+				if ( ! self::enqueue( $job, 'sitemaps', $url, 0, $source ) ) {
+					break;
+				}
+			}
+		}
+		if ( ! $job['sitemaps'] ) {
+			self::enqueue( $job, 'sitemaps', HSPSC_Preload::get_core_sitemap_url() );
+		}
+	}
+
+	/**
+	 * Handles one robots lookup, sitemap or page per worker step.
 	 *
 	 * @param array $job Durable job state.
 	 * @param array $work Bucket and record key.
 	 */
 	protected static function process_work( &$job, $work ) {
 		list( $bucket, $key ) = $work;
-		$record               = &$job[ $bucket ][ $key ];
+		if ( 'robots' === $bucket ) {
+			self::discover_sitemaps( $job );
+			return;
+		}
+		$record = &$job[ $bucket ][ $key ];
 		if ( ! in_array( HSPSC_Page::get_url_origin( $record['url'] ), $job['origins'], true ) ) {
 			$record['status'] = 'sitemaps' === $bucket ? 'failed' : 'skipped';
 			$record['reason'] = 'invalid-url';
@@ -477,7 +531,7 @@ class HSPSC_Rebuild {
 	 */
 	protected static function set_state( &$job, $work ) {
 		if ( null !== $work ) {
-			$job['state'] = 'sitemaps' === $work[0] ? 'discovering' : 'running';
+			$job['state'] = 'pages' === $work[0] ? 'running' : 'discovering';
 			return;
 		}
 		$job['state']       = 'completed';
@@ -505,7 +559,7 @@ class HSPSC_Rebuild {
 	 */
 	protected static function summarize( $job, $page = 1 ) {
 		$results           = array_values( $job['issues'] );
-		$discovery_pending = false;
+		$discovery_pending = ! empty( $job['robots_url'] );
 		$retryable         = false;
 		foreach ( $job['sitemaps'] as $record ) {
 			if ( 'failed' === $record['status'] ) {

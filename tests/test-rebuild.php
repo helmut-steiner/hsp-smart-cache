@@ -67,6 +67,7 @@ class HSPSC_Rebuild_Test extends WP_UnitTestCase {
 		$_SERVER['HTTP_ACCEPT'] = '*/*';
 		$first = HSPSC_Rebuild::run_batch( $job['id'] );
 		$this->assertIsArray( $first );
+		$this->assertSame( $root, $this->requests[0]['url'] );
 		$this->assertLessThanOrEqual( HSPSC_Rebuild::BATCH_SIZE, count( $this->requests ) );
 		wp_cache_flush();
 		$this->assertSame( $job['id'], HSPSC_Rebuild::get_status()['id'] );
@@ -90,6 +91,181 @@ class HSPSC_Rebuild_Test extends WP_UnitTestCase {
 			$this->assertSame( 0, $request['args']['redirection'] );
 		}
 		$this->assertArrayNotHasKey( 'accept', $complete );
+	}
+
+	public function test_worker_discovers_public_sitemaps_from_robots_only_after_the_purge() {
+		$this->configure_sitemap( '' );
+		$robots  = home_url( '/robots.txt' );
+		$index   = home_url( '/sitemap.xml' );
+		$second  = home_url( '/news-sitemap.xml' );
+		$child   = home_url( '/post-sitemap.xml' );
+		$post    = home_url( '/discovered-post/' );
+		$news    = home_url( '/discovered-news/' );
+		$private = add_query_arg( 'p', self::factory()->post->create( array( 'post_status' => 'private' ) ), home_url( '/' ) );
+		$body    = implode(
+			"\r\n",
+			array(
+				'User-agent: *',
+				'# Sitemap: ' . home_url( '/ignored-comment.xml' ),
+				'Sitemap: https://ignored-foreign.example/sitemap.xml',
+				'Sitemap: ' . home_url( '/ignored-query.xml?token=ignored-secret' ),
+				'Sitemap: ' . admin_url( 'ignored-admin.xml' ),
+				'Sitemap: ' . $private,
+				'Sitemap: ' . $index,
+				'Sitemap: ' . $index,
+				'sItEmAp: ' . $second . ' # Secondary sitemap',
+			)
+		);
+		$this->sitemaps = array(
+			$robots => $this->robots_response( $body ),
+			$index  => $this->xml( 'sitemapindex', array( $child ) ),
+			$second => $this->xml( 'urlset', array( $news ) ),
+			$child  => $this->xml( 'urlset', array( $post ) ),
+		);
+
+		$file = HSPSC_Page::get_cache_file_path_for_url( home_url( '/before-discovery/' ) );
+		$this->assertTrue( HSPSC_Utils::atomic_write( $file, 'old page' ) );
+		$job = HSPSC_Rebuild::start();
+		$this->assertIsArray( $job );
+		$this->assertSame( 'discovering', HSPSC_Rebuild::get_status()['state'] );
+		$this->assertFalse( HSPSC_Rebuild::get_status()['discovery_complete'] );
+		$this->assertSame( array(), $this->requests );
+		$this->assertFileExists( $file );
+
+		$after_purge = function ( $preempt ) use ( $file ) {
+			$this->assertFileDoesNotExist( $file );
+			return $preempt;
+		};
+		$inspect     = function ( $checkpoint ) use ( $private ) {
+			$this->assertStringNotContainsString( 'ignored-', wp_json_encode( $checkpoint ) );
+			$this->assertNotContains( $private, array_column( $checkpoint['sitemaps'], 'url' ) );
+			return $checkpoint;
+		};
+		add_filter( 'pre_http_request', $after_purge, 5 );
+		add_filter( 'pre_update_option_' . HSPSC_Rebuild::OPTION, $inspect );
+		try {
+			$first = HSPSC_Rebuild::run_batch( $job['id'] );
+			$this->assertIsArray( $first );
+			$this->assertSame( $robots, $this->requests[0]['url'] );
+			$this->assertSame( 0, $this->requests[0]['args']['redirection'] );
+			$this->assertSame( array(), $this->requests[0]['args']['cookies'] );
+			$this->assertSame( 'identity', $this->requests[0]['args']['headers']['Accept-Encoding'] );
+			$this->assertLessThanOrEqual( HSPSC_Rebuild::BATCH_SIZE, count( $this->requests ) );
+			$complete = $this->drain( $job['id'] );
+		} finally {
+			remove_filter( 'pre_update_option_' . HSPSC_Rebuild::OPTION, $inspect );
+			remove_filter( 'pre_http_request', $after_purge, 5 );
+		}
+		$this->assertSame( 'completed', $complete['state'] );
+		$this->assertTrue( $complete['discovery_complete'] );
+		$this->assertSame( 3, $complete['cached'] );
+		$this->assertEqualsCanonicalizing(
+			array( $robots, $index, $second, $child, home_url( '/' ), $news, $post ),
+			array_column( $this->requests, 'url' )
+		);
+	}
+
+	/** @dataProvider unavailable_robots */
+	public function test_robots_at_home_origin_falls_back_to_core_when_unusable( $status ) {
+		$subdirectory = static function () {
+			return 'https://rebuild.example:8443/site';
+		};
+		add_filter( 'pre_option_home', $subdirectory );
+		try {
+			$this->configure_sitemap( '' );
+			$robots         = 'https://rebuild.example:8443/robots.txt';
+			$core           = wp_sitemaps_get_server()->index->get_index_url();
+			$body           = 200 === $status ? "Sitemap: /relative.xml\nSitemap: https://elsewhere.example/index.xml" : 'Sitemap: ' . home_url( '/ignored.xml' );
+			$this->sitemaps = array(
+				$robots => null === $status ? new WP_Error( 'fixture_http_error' ) : $this->robots_response( $body, $status ),
+				$core   => '<urlset/>',
+			);
+			$job = HSPSC_Rebuild::start();
+			$this->assertIsArray( $job );
+			$done = $this->drain( $job['id'] );
+			$this->assertSame( 'completed', $done['state'] );
+			$this->assertTrue( $done['discovery_complete'] );
+			$this->assertSame( array( $robots, $core, home_url( '/' ) ), array_column( $this->requests, 'url' ) );
+		} finally {
+			remove_filter( 'pre_option_home', $subdirectory );
+		}
+	}
+
+	public static function unavailable_robots() {
+		return array(
+			'no usable directives' => array( 200 ),
+			'redirect'             => array( 301 ),
+			'server error'         => array( 503 ),
+			'transport error'      => array( null ),
+		);
+	}
+
+	public function test_interrupted_robots_lookup_resumes_at_the_core_sitemap() {
+		$this->configure_sitemap( '' );
+		$core = wp_sitemaps_get_server()->index->get_index_url();
+		$this->sitemaps[ $core ] = '<urlset/>';
+		$job = HSPSC_Rebuild::start();
+		$abort = static function () {
+			throw new RuntimeException( 'interrupted robots lookup' );
+		};
+		add_filter( 'pre_http_request', $abort, 5 );
+		try {
+			HSPSC_Rebuild::run_batch( $job['id'] );
+			$this->fail( 'Expected the robots request to be interrupted.' );
+		} catch ( RuntimeException $error ) {
+			$this->assertSame( 'interrupted robots lookup', $error->getMessage() );
+		} finally {
+			remove_filter( 'pre_http_request', $abort, 5 );
+		}
+		$this->assertFalse( HSPSC_Rebuild::get_status()['discovery_complete'] );
+		$done = $this->drain( $job['id'] );
+		$this->assertSame( 'completed', $done['state'] );
+		$this->assertSame( array( $core, home_url( '/' ) ), array_column( $this->requests, 'url' ) );
+	}
+
+	public function test_robots_sitemap_limit_and_discovery_bytes_are_accounted_for() {
+		$this->configure_sitemap( '' );
+		$robots = home_url( '/robots.txt' );
+		$body   = '';
+		for ( $i = 0; $i <= HSPSC_Rebuild::MAX_SITEMAPS; ++$i ) {
+			$map = home_url( "/index-$i.xml" );
+			$body .= "Sitemap: $map\n";
+			$this->sitemaps[ $map ] = '<urlset/>';
+		}
+		$this->sitemaps[ $robots ] = $this->robots_response( $body );
+		$job = HSPSC_Rebuild::start();
+		$first = HSPSC_Rebuild::run_batch( $job['id'] );
+		$stored = get_option( HSPSC_Rebuild::OPTION );
+		$this->assertCount( HSPSC_Rebuild::MAX_SITEMAPS, $stored['sitemaps'] );
+		$this->assertSame( strlen( $body ) + ( count( $this->requests ) - 1 ) * strlen( '<urlset/>' ), $stored['discovery_bytes'] );
+		$this->assertSame( 'sitemap-count-limit', $first['results'][0]['reason'] );
+		$this->assertFalse( $first['discovery_complete'] );
+	}
+
+	public function test_retry_reuses_the_discovered_sitemap_without_reading_robots_again() {
+		$this->configure_sitemap( '' );
+		$robots         = home_url( '/robots.txt' );
+		$map            = home_url( '/seo-sitemap.xml' );
+		$page           = home_url( '/discovered-on-retry/' );
+		$this->sitemaps = array(
+			$robots => $this->robots_response( 'Sitemap: ' . $map ),
+			$map    => new WP_Error( 'fixture_http_error' ),
+		);
+		$job = HSPSC_Rebuild::start();
+		$this->assertIsArray( $job );
+		$failed = $this->drain( $job['id'] );
+		$this->assertSame( 'failed', $failed['state'] );
+		$this->assertTrue( $failed['retryable'] );
+		$this->assertSame( array( $robots, $map, home_url( '/' ) ), array_column( $this->requests, 'url' ) );
+
+		$this->requests         = array();
+		$this->sitemaps[ $map ] = $this->xml( 'urlset', array( $page ) );
+		$retry                  = HSPSC_Rebuild::retry( $job['id'] );
+		$this->assertIsArray( $retry );
+		$done = $this->drain( $retry['id'] );
+		$this->assertSame( 'completed', $done['state'] );
+		$this->assertSame( 2, $done['cached'] );
+		$this->assertSame( array( $map, $page ), array_column( $this->requests, 'url' ) );
 	}
 
 	/** Schema migration discards old reports but never stops a newly redacted job. */
@@ -205,6 +381,7 @@ class HSPSC_Rebuild_Test extends WP_UnitTestCase {
 	}
 
 	public function test_targeted_job_removes_all_public_variants_of_only_the_target() {
+		$this->configure_sitemap( '' );
 		$url = home_url( '/rebuild-target/' );
 		$file = HSPSC_Page::get_cache_file_path_for_url( $url );
 		$_SERVER['HTTP_ACCEPT'] = 'text/html,image/webp';
@@ -453,11 +630,19 @@ class HSPSC_Rebuild_Test extends WP_UnitTestCase {
 		return '<!doctype html><html><body><p>Verified rebuilt page</p></body></html>';
 	}
 
+	private function robots_response( $body, $status = 200 ) {
+		return array(
+			'response' => array( 'code' => $status ),
+			'headers'  => array( 'content-type' => 'text/plain; charset=UTF-8' ),
+			'body'     => $body,
+		);
+	}
+
 	public function mock_http( $preempt, $args, $url ) {
 		$this->requests[] = array( 'url' => $url, 'args' => $args );
 		if ( isset( $this->sitemaps[ $url ] ) ) {
 			$fixture = $this->sitemaps[ $url ];
-			return is_wp_error( $fixture ) ? $fixture : array( 'response' => array( 'code' => 200 ), 'body' => $fixture );
+			return is_string( $fixture ) ? array( 'response' => array( 'code' => 200 ), 'body' => $fixture ) : $fixture;
 		}
 		if ( isset( $this->failing_pages[ $url ] ) ) {
 			return new WP_Error( 'fixture_page_error', 'internal HTTP error text' );

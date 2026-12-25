@@ -4,7 +4,7 @@ Tags: cache, caching, performance, minify, cdn
 Requires at least: 7.1.3
 Tested up to: 7.1.3
 Requires PHP: 8.4
-Stable tag: 0.11.1
+Stable tag: 0.12.0
 License: HSP Personal Noncommercial Contribution License 1.0
 License URI: https://github.com/helmut-steiner/hsp-smart-cache/blob/main/LICENSE
 Fast page caching and asset optimization for WordPress with simple controls.
@@ -26,7 +26,7 @@ It includes the following functionality:
 * **Static asset caching rules** for Apache (.htaccess), including optional immutable directives and gzip/deflate compression.
 * **Render-blocking optimization** controls: defer/async for scripts, handle exclusions, preconnect hints, preload for fonts/CSS, and inline critical CSS.
 * **Additional frontend performance controls**: lazy loading for images/iframes, decoding=async for images, disable emojis/embeds/dashicons-for-guests, and custom DNS prefetch hints.
-* **Public page cache rebuilds** from sitemap URLs, with background progress, verified results, and retry for failed pages.
+* **Public page cache rebuilds** with automatic sitemap discovery from robots.txt, a manual sitemap override, background progress, verified results, and retry for failed pages.
 * **Built-in cache diagnostics** from the settings page.
 * **Database maintenance tools**: cleanup (revisions, trashed content, expired transients), optimization analysis summary, table optimization, automatic timestamped backup before optimization, and backup management (list, restore, delete).
 * **GitHub release updater integration** for plugin update checks and release changelog display.
@@ -85,6 +85,11 @@ Source review covered supplied Independent Analytics Pro 2.14.10 and Slim SEO Pr
 When headers can still be sent, X-HSPSC-Cache reports HIT, MISS, or BYPASS. X-HSPSC-Cache-Reason uses fixed codes: private-request, response-headers, request-key, buffer-conflict, late-private-response, or write-failed. These headers reveal no cookie values, signing secrets, or filesystem paths. The option reference explains each code. Absence of a header alone does not identify the source of a slow request.
 
 == Changelog ==
+
+= 0.12.0 =
+
+* Discover public sitemaps from robots.txt during full cache rebuilds when the Sitemap URL field is empty. Use the WordPress sitemap if robots.txt is unavailable or has no eligible entries.
+* Keep manual sitemap URLs and single-page rebuilds independent of robots.txt. Retry failed sitemaps directly without repeating discovery.
 
 = 0.11.1 =
 

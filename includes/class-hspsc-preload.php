@@ -1,6 +1,6 @@
 <?php
 /**
- * Fetches and parses one bounded sitemap document for the rebuild queue.
+ * Fetches and parses bounded robots.txt and sitemap documents for the rebuild queue.
  *
  * @package HSPSC
  */
@@ -14,6 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class HSPSC_Preload {
 	const MAX_DOCUMENT_BYTES = 2 * MB_IN_BYTES;
+	const MAX_ROBOTS_BYTES   = 512 * KB_IN_BYTES;
 
 	/**
 	 * Resolves the configured sitemap or WordPress's actual core index URL.
@@ -25,7 +26,74 @@ class HSPSC_Preload {
 		if ( is_string( $sitemap ) && '' !== $sitemap ) {
 			return $sitemap;
 		}
+		return self::get_core_sitemap_url();
+	}
+
+	/**
+	 * Resolve the WordPress index for an automatic job, including plain permalinks.
+	 *
+	 * @return string Absolute URL.
+	 */
+	public static function get_core_sitemap_url() {
 		return function_exists( 'wp_sitemaps_get_server' ) ? wp_sitemaps_get_server()->index->get_index_url() : home_url( '/wp-sitemap.xml' );
+	}
+
+	/**
+	 * Locate robots.txt at the public origin root, even for a subdirectory install.
+	 *
+	 * @return string Absolute URL or an empty string for an invalid home URL.
+	 */
+	public static function get_robots_url() {
+		$home = home_url( '/' );
+		if ( '' === HSPSC_Page::get_url_origin( $home ) ) {
+			return '';
+		}
+		$parts = wp_parse_url( $home );
+		$port  = isset( $parts['port'] ) ? ':' . $parts['port'] : '';
+		return $parts['scheme'] . '://' . $parts['host'] . $port . '/robots.txt';
+	}
+
+	/**
+	 * Read optional Sitemap directives. An unusable response leaves the core fallback available.
+	 *
+	 * @param string $url Robots URL on the public home origin.
+	 * @param int    $timeout HTTP timeout in seconds.
+	 * @param int    $byte_budget Remaining discovery bytes.
+	 * @return array Bytes read and distinct candidates for validation before queuing.
+	 */
+	public static function fetch_robots( $url, $timeout, $byte_budget ) {
+		$result    = array(
+			'bytes'     => 0,
+			'locations' => array(),
+		);
+		$max_bytes = min( self::MAX_ROBOTS_BYTES, (int) $byte_budget );
+		if ( $max_bytes < 1 || '' !== HSPSC_Page::validate_public_warming_url( $url, true ) ) {
+			return $result;
+		}
+		$response = HSPSC_Utils::get_bounded_identity_response( $url, array( 'Accept' => 'text/plain' ), $timeout, $max_bytes );
+		if ( is_wp_error( $response ) ) {
+			return $result;
+		}
+		$body            = wp_remote_retrieve_body( $response );
+		$result['bytes'] = is_string( $body ) ? strlen( $body ) : 0;
+		if ( ! $result['bytes'] || $result['bytes'] > $max_bytes || 200 !== (int) wp_remote_retrieve_response_code( $response )
+			|| ! HSPSC_Utils::is_identity_http_response( $response ) ) {
+			return $result;
+		}
+		$type = wp_remote_retrieve_header( $response, 'content-type' );
+		if ( ! is_string( $type ) || ( '' !== $type && 'text/plain' !== strtolower( trim( explode( ';', $type, 2 )[0] ) ) ) ) {
+			return $result;
+		}
+
+		// Sitemap directives are global. Ignore user-agent groups and preserve literal URL queries.
+		$body = str_replace( "\r", "\n", $body );
+		if ( str_starts_with( $body, "\xEF\xBB\xBF" ) ) {
+			$body = substr( $body, 3 );
+		}
+		if ( preg_match_all( '~^[ \t]*sitemap[ \t]*:[ \t]*(https?://[^\s#<>"\\\\]+)[ \t]*(?:#.*)?$~im', $body, $matches ) ) {
+			$result['locations'] = array_unique( $matches[1] );
+		}
+		return $result;
 	}
 
 	/**

@@ -2,7 +2,7 @@
 # This file is distributed under the HSP Personal Noncommercial Contribution License 1.0.
 msgid ""
 msgstr ""
-"Project-Id-Version: HSP Smart Cache 0.9.1\n"
+"Project-Id-Version: HSP Smart Cache 0.12.0\n"
 "Report-Msgid-Bugs-To: https://github.com/helmut-steiner/hsp-smart-cache/issues\n"
 "POT-Creation-Date: 2026-11-05T16:04:43+00:00\n"
 "PO-Revision-Date: 2026-11-05 16:05+0000\n"
@@ -997,11 +997,14 @@ msgstr "Włącz wstępne wczytywanie pamięci podręcznej"
 msgid "Sitemap URL"
 msgstr "Adres URL mapy witryny"
 
-#: includes/class-hspsc-admin.php:1999
-msgid "Sitemap to pull URLs from for warming."
+#: includes/class-hspsc-admin.php:1842
+msgid ""
+"Leave blank to find sitemaps in robots.txt. If no usable entries are found, "
+"the rebuild uses the WordPress sitemap."
 msgstr ""
-"Mapa witryny, z której pobierane są adresy URL do przygotowania pamięci "
-"podręcznej."
+"Pozostaw to pole puste, aby wyszukać mapy witryny w pliku robots.txt. Jeśli "
+"nie ma w nim prawidłowych wpisów, do odbudowy pamięci podręcznej zostanie "
+"użyta mapa witryny WordPressa."
 
 #: includes/class-hspsc-admin.php:2004
 msgid "Max URLs to warm"

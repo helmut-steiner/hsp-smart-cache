@@ -2,7 +2,7 @@
 # This file is distributed under the HSP Personal Noncommercial Contribution License 1.0.
 msgid ""
 msgstr ""
-"Project-Id-Version: HSP Smart Cache 0.9.1\n"
+"Project-Id-Version: HSP Smart Cache 0.12.0\n"
 "Report-Msgid-Bugs-To: https://github.com/helmut-steiner/hsp-smart-cache/issues\n"
 "POT-Creation-Date: 2026-11-05T16:04:43+00:00\n"
 "PO-Revision-Date: 2026-11-05 16:05+0000\n"
@@ -996,9 +996,14 @@ msgstr "Activar la precarga de caché"
 msgid "Sitemap URL"
 msgstr "URL del mapa del sitio"
 
-#: includes/class-hspsc-admin.php:1999
-msgid "Sitemap to pull URLs from for warming."
-msgstr "Mapa del sitio del que se obtendrán las URLs para preparar la caché."
+#: includes/class-hspsc-admin.php:1842
+msgid ""
+"Leave blank to find sitemaps in robots.txt. If no usable entries are found, "
+"the rebuild uses the WordPress sitemap."
+msgstr ""
+"Deja el campo en blanco para buscar mapas del sitio en robots.txt. Si no se "
+"encuentra ninguna entrada válida, se usará el mapa del sitio de WordPress "
+"para regenerar la caché."
 
 #: includes/class-hspsc-admin.php:2004
 msgid "Max URLs to warm"

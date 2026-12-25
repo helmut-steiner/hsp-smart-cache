@@ -87,8 +87,8 @@ Local HTTP checks for 0.9.0 used WordPress 7.1.4, PHP 8.4.27, Bricks 2.4.5, and 
 
 | Option key | Default | Type | Description |
 | --- | --- | --- | --- |
-| `preload_sitemap_url` | Empty | URL | Sitemap or sitemap-index URL used to discover public pages. If empty, uses WordPress's core sitemap URL. |
-| `preload_timeout` | `8` | Seconds, `3`–`10` | Timeout per sitemap/page request. Short batches keep work resumable. |
+| `preload_sitemap_url` | Empty | URL | An explicit sitemap or sitemap index takes priority. Leave empty to discover sitemaps from `robots.txt`, with the WordPress index as a fallback. |
+| `preload_timeout` | `8` | Seconds, `3`–`10` | Timeout per request for robots.txt, a sitemap or a page. Short batches keep work resumable. |
 
 **Rebuild all public page caches** explicitly starts a background job; there is no separate enable checkbox or 50-page overall limit. Obsolete `preload_enabled` and `preload_limit` values are ignored and disappear on the next settings save. The job clears only anonymous page files, then warms the homepage, API-resolvable language roots, and pages discovered through the sitemap tree. Authenticated page files, generated assets, and object entries are preserved. Admin/settings, login, API, builder, and private pages remain excluded.
 
@@ -98,7 +98,9 @@ Each successful result verifies a fresh, nonempty anonymous cache file and check
 
 Workers process up to four items within a short time budget, using WordPress cron and authorized visible-browser requests. Work continues after navigation when cron runs; sites that disable WP-Cron need their normal external cron runner. Concurrent workers share a lock. **Retry failed pages** creates a new attempt for failed pages and retryable sitemap fetches only, preserving successful results and avoiding another full purge. The detailed report remains available after dismissing the notice.
 
-Discovery safeguards are explicit: 10,000 pages, 200 sitemap documents, depth 5, 2 MiB per document, 32 MiB downloaded XML per attempt, and 1 MiB of queued URL text. Reaching a limit produces a discovery failure instead of claiming that every page was rebuilt. Pages absent from the sitemap are not discovered automatically; **Rebuild this page's public cache** handles individual eligible URLs.
+With **Sitemap URL** empty, the first worker of a full rebuild fetches `/robots.txt` from the public home origin, even when WordPress is in a subdirectory. It considers absolute `Sitemap:` entries from all user-agent groups, ignores duplicates and rejects excluded or off-site targets. If the file is unavailable, exceeds 512 KiB or contains no eligible entries, the worker uses the WordPress sitemap index. If a selected sitemap fails, the report identifies it for retry. A retry reuses the selected URLs. Start a new full rebuild to pick up changes to `robots.txt`. Single-page rebuilds skip discovery.
+
+Discovery is limited to 10,000 pages, 200 sitemap documents, depth 5, 2 MiB per XML document, 32 MiB of discovery data per attempt including `robots.txt`, and 1 MiB of queued URL text. Reaching a limit produces a discovery failure instead of claiming that every page was rebuilt. Pages absent from the sitemap are not discovered automatically; **Rebuild this page's public cache** handles individual eligible URLs.
 
 ## Minification
 
